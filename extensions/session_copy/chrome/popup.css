@@ -1,0 +1,61 @@
+* {
+  box-sizing: border-box;
+}
+
+body {
+  color: #1f2937;
+  font: 13px system-ui, sans-serif;
+  margin: 0;
+  min-width: 420px;
+}
+
+main {
+  display: grid;
+  gap: 10px;
+  padding: 12px;
+}
+
+.actions {
+  display: flex;
+  gap: 8px;
+}
+
+button {
+  background: #2563eb;
+  border: 0;
+  border-radius: 6px;
+  color: white;
+  cursor: pointer;
+  flex: 1;
+  font: inherit;
+  height: 34px;
+}
+
+button:hover {
+  background: #1d4ed8;
+}
+
+button:disabled {
+  background: #9ca3af;
+}
+
+textarea {
+  border: 1px solid #d1d5db;
+  border-radius: 6px;
+  color: #111827;
+  font: 12px ui-monospace, SFMono-Regular, Consolas, monospace;
+  height: 280px;
+  outline: none;
+  padding: 10px;
+  resize: vertical;
+  width: 100%;
+}
+
+textarea:focus {
+  border-color: #2563eb;
+}
+
+#status {
+  color: #4b5563;
+  min-height: 18px;
+}

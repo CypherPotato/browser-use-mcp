@@ -1,0 +1,20 @@
+{
+  "manifest_version": 3,
+  "name": "Session Copy",
+  "version": "0.1.0",
+  "description": "Export and import the current browser session.",
+  "permissions": [
+    "activeTab",
+    "clipboardWrite",
+    "cookies",
+    "scripting",
+    "tabs"
+  ],
+  "host_permissions": [
+    "<all_urls>"
+  ],
+  "action": {
+    "default_popup": "popup.html",
+    "default_title": "Session Copy"
+  }
+}

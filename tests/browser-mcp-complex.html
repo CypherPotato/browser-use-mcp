@@ -1,0 +1,299 @@
+<!doctype html>
+<html lang="en">
+
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Browser MCP Complex Test</title>
+    <style>
+        :root {
+            color-scheme: light dark;
+        }
+
+        * {
+            box-sizing: border-box;
+        }
+
+        body {
+            margin: 0;
+            font-family: Arial, sans-serif;
+            background: #f6f8fb;
+            color: #172033;
+        }
+
+        header {
+            position: sticky;
+            top: 0;
+            z-index: 2;
+            padding: 14px 20px;
+            background: #172033;
+            color: white;
+        }
+
+        main {
+            display: grid;
+            gap: 18px;
+            padding: 20px;
+        }
+
+        section {
+            border: 1px solid #d9e1ec;
+            border-radius: 6px;
+            background: white;
+            padding: 16px;
+        }
+
+        button,
+        input,
+        textarea,
+        select,
+        [contenteditable] {
+            font: inherit;
+            margin: 4px;
+            padding: 8px 10px;
+        }
+
+        button {
+            border: 1px solid #9db1c9;
+            border-radius: 4px;
+            background: #eef4fb;
+            cursor: pointer;
+        }
+
+        #hoverBox,
+        #rightBox,
+        #dragTarget,
+        #dropZone {
+            align-items: center;
+            border: 2px solid #8fa9c5;
+            border-radius: 6px;
+            display: inline-flex;
+            height: 90px;
+            justify-content: center;
+            margin: 8px;
+            width: 150px;
+            user-select: none;
+        }
+
+        #hoverBox.hovered {
+            background: #d5f2e3;
+            border-color: #2f9665;
+        }
+
+        #rightBox.contexted {
+            background: #ffe8c7;
+            border-color: #c17016;
+        }
+
+        #dragTarget {
+            background: #e8f0ff;
+            cursor: grab;
+            position: relative;
+        }
+
+        #dropZone {
+            background: #f3f6fa;
+        }
+
+        #dropZone.dropped {
+            background: #def7ec;
+            border-color: #239063;
+        }
+
+        #scrollBox {
+            border: 2px solid #8fa9c5;
+            height: 150px;
+            overflow: auto;
+            width: 360px;
+        }
+
+        .spacer {
+            height: 520px;
+            padding: 20px;
+            background: linear-gradient(#ffffff, #dfeafb);
+        }
+
+        #editable {
+            border: 1px solid #9db1c9;
+            border-radius: 4px;
+            min-height: 42px;
+            width: 320px;
+        }
+
+        #log {
+            background: #101828;
+            border-radius: 6px;
+            color: #d7e8ff;
+            min-height: 160px;
+            padding: 12px;
+            white-space: pre-wrap;
+        }
+    </style>
+</head>
+
+<body>
+    <header>
+        <h1>Browser MCP Complex Test</h1>
+    </header>
+    <main>
+        <section>
+            <h2>Form</h2>
+            <label>Name <input id="nameInput" placeholder="Type a name"></label>
+            <label>Notes <textarea id="notesInput" placeholder="Type notes"></textarea></label>
+            <button id="submitButton">Submit</button>
+            <p id="formResult">No submission</p>
+        </section>
+
+        <section>
+            <h2>Pointer</h2>
+            <div id="hoverBox" tabindex="0">Hover me</div>
+            <div id="rightBox" tabindex="0">Right click me</div>
+            <div id="dragTarget" tabindex="0">Drag me</div>
+            <div id="dropZone" tabindex="0">Drop here</div>
+            <p id="pointerResult">No pointer action</p>
+        </section>
+
+        <section>
+            <h2>Scrolling</h2>
+            <div id="scrollBox" role="region" aria-label="Scrollable area">
+                <div class="spacer">
+                    <button id="deepButton">Deep button</button>
+                    <p id="scrollResult">Top</p>
+                </div>
+            </div>
+        </section>
+
+        <section>
+            <h2>Editable</h2>
+            <div id="editable" contenteditable="true" role="textbox" aria-label="Rich text editor"></div>
+            <p id="editableResult">Empty editor</p>
+        </section>
+
+        <section>
+            <h2>Navigation and dialogs</h2>
+            <a id="hashLink" href="#hash-target">Go to hash target</a>
+            <button id="alertButton">Alert</button>
+            <button id="confirmButton">Confirm</button>
+            <button id="promptButton">Prompt</button>
+            <p id="dialogResult">No dialog</p>
+        </section>
+
+        <section id="hash-target">
+            <h2>Hash target</h2>
+            <p id="hashResult">Hash not visited</p>
+        </section>
+
+        <section>
+            <h2>Log</h2>
+            <pre id="log"></pre>
+        </section>
+    </main>
+
+    <script>
+        const state = {
+            submit: false,
+            hover: false,
+            rightClick: false,
+            drag: false,
+            drop: false,
+            scroll: false,
+            editable: false,
+            hash: false,
+            alert: false,
+            confirm: null,
+            prompt: null
+        };
+        const logEl = document.getElementById("log");
+        const log = message => {
+            logEl.textContent += `${message}\n`;
+        };
+
+        document.getElementById("submitButton").addEventListener("click", () => {
+            state.submit = true;
+            document.getElementById("formResult").textContent = `${document.getElementById("nameInput").value}|${document.getElementById("notesInput").value}`;
+            log("submit");
+        });
+
+        document.getElementById("hoverBox").addEventListener("mouseover", event => {
+            state.hover = true;
+            event.currentTarget.classList.add("hovered");
+            document.getElementById("pointerResult").textContent = "hovered";
+            log("hover");
+        });
+
+        document.getElementById("rightBox").addEventListener("contextmenu", event => {
+            event.preventDefault();
+            state.rightClick = true;
+            event.currentTarget.classList.add("contexted");
+            document.getElementById("pointerResult").textContent = "right-clicked";
+            log("right-click");
+        });
+
+        let dragging = false;
+        document.getElementById("dragTarget").addEventListener("mousedown", () => {
+            dragging = true;
+            state.drag = true;
+            log("drag-start");
+        });
+        document.addEventListener("mouseup", event => {
+            if (!dragging) return;
+            dragging = false;
+            const dropZone = document.getElementById("dropZone");
+            const rect = dropZone.getBoundingClientRect();
+            if (event.clientX >= rect.left && event.clientX <= rect.right && event.clientY >= rect.top && event.clientY <= rect.bottom) {
+                state.drop = true;
+                dropZone.classList.add("dropped");
+                document.getElementById("pointerResult").textContent = "dropped";
+                log("drop");
+            }
+        });
+
+        document.getElementById("scrollBox").addEventListener("scroll", event => {
+            state.scroll = event.currentTarget.scrollTop > 100;
+            document.getElementById("scrollResult").textContent = `scrollTop=${event.currentTarget.scrollTop}`;
+            log("scroll");
+        });
+
+        document.getElementById("editable").addEventListener("input", event => {
+            state.editable = true;
+            document.getElementById("editableResult").textContent = event.currentTarget.textContent;
+            log("editable");
+        });
+
+        document.getElementById("hashLink").addEventListener("click", () => {
+            state.hash = true;
+            document.getElementById("hashResult").textContent = "Hash visited";
+            log("hash-click");
+        });
+
+        document.getElementById("alertButton").addEventListener("click", () => {
+            alert("Alert from complex test");
+            state.alert = true;
+            document.getElementById("dialogResult").textContent = "Alert accepted";
+            log("alert");
+        });
+        document.getElementById("confirmButton").addEventListener("click", () => {
+            state.confirm = confirm("Confirm complex test?");
+            document.getElementById("dialogResult").textContent = `Confirm ${state.confirm}`;
+            log("confirm");
+        });
+        document.getElementById("promptButton").addEventListener("click", () => {
+            state.prompt = prompt("Prompt complex test", "default");
+            document.getElementById("dialogResult").textContent = `Prompt ${state.prompt}`;
+            log("prompt");
+        });
+
+        window.getComplexTestState = () => ({
+            ...state,
+            formResult: document.getElementById("formResult").textContent,
+            pointerResult: document.getElementById("pointerResult").textContent,
+            scrollTop: document.getElementById("scrollBox").scrollTop,
+            editableResult: document.getElementById("editableResult").textContent,
+            hash: location.hash,
+            dialogResult: document.getElementById("dialogResult").textContent,
+            log: logEl.textContent.trim().split("\n").filter(Boolean)
+        });
+    </script>
+</body>
+
+</html>
