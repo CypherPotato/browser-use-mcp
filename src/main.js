@@ -321,8 +321,10 @@ async function startElectronHttpSentinel(manager, options) {
   }).catch(error => process.stderr.write(`${error.stack || error.message || error}\n`));
   publishSentinel();
   const sentinelTimer = setInterval(publishSentinel, 5000);
+  const keepAliveTimer = setInterval(() => { }, 60 * 60 * 1000);
   app.on("before-quit", () => {
     clearInterval(sentinelTimer);
+    clearInterval(keepAliveTimer);
     removeSentinelContext().catch(() => {});
     httpServer.close();
   });
