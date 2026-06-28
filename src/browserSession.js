@@ -402,6 +402,9 @@ const annotationModeScript = `
     if (event.key === "Escape") {
       stopEvent(event);
       close();
+    } else if (event.key.toLowerCase() === "c" && event.ctrlKey && !event.altKey && !event.metaKey && !event.shiftKey) {
+      stopEvent(event);
+      copyButton.click();
     }
   }
   function onResize() {
