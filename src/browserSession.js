@@ -1001,7 +1001,14 @@ class BrowserSession extends EventEmitter {
       this.once("closed", onClosed);
       contents.loadURL(url).then(
         () => finish(resolve),
-        error => finish(reject, error)
+        error => {
+          if (String(error?.message || error).includes("ERR_ABORTED")) {
+            finish(resolve);
+            return;
+          }
+
+          finish(reject, error);
+        }
       );
     });
   }
