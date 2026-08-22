@@ -1,6 +1,6 @@
 {
   "name": "@cypherpotato/browser-mcp",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Electron browser MCP server over stdio.",
   "main": "src/main.js",
   "bin": {
