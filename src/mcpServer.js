@@ -62,6 +62,9 @@ const tools = [
       "- browser.consoleLogs(): recent console logs, errors, and warnings.",
       "- browser.networkLogs({ filterMethod?, filterPath? }): compact recent request list with IDs, method, path, status, type, duration, size, cache/failure hints, and optional filtering.",
       "- browser.inspectNetworkRequest(id): detailed request/response headers, timing, redirect, post body, and truncated response body for an ID from networkLogs().",
+      "- browser.setEmulation(mode): sets responsive emulation to none, tablet, or mobile.",
+      "- browser.setViewport(width, height): resizes the emulated viewport in CSS pixels, enabling mobile emulation first when needed.",
+      "- browser.setColorScheme(scheme): emulates prefers-color-scheme with default, dark, or light.",
       "- browser.setDialog(value): accepts alert/confirm with true, or prompt with text.",
       "- browser.dismissDialog(): dismisses a pending alert/confirm/prompt.",
       "",
@@ -89,6 +92,8 @@ const tools = [
             "return browser.consoleLogs();",
             "return await browser.networkLogs({ filterMethod: 'POST', filterPath: '/api/' });",
             "return await browser.inspectNetworkRequest('net-1');",
+            "return await browser.setViewport(390, 844);",
+            "return await browser.setColorScheme('dark');",
             "return await browser.setDialog(true);"
           ].join("\n")
         },

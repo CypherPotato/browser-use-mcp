@@ -144,6 +144,39 @@ test("covers screenshots, console logs, and network inspection", async () => {
   assert.match(network.result.detail.body.text, /"ok":true/);
 });
 
+test("covers viewport emulation and color scheme controls", async () => {
+  const responsive = await runJson(firstSessionId, `
+    const emulation = await browser.setEmulation("mobile");
+    const viewport = await browser.setViewport(420, 700);
+    const color = await browser.setColorScheme("dark");
+    await browser.sleep(100);
+    return {
+      emulation,
+      viewport,
+      color,
+      innerWidth,
+      innerHeight,
+      dark: matchMedia("(prefers-color-scheme: dark)").matches,
+      light: matchMedia("(prefers-color-scheme: light)").matches
+    };
+  `);
+  assert.equal(responsive.result.emulation.emulation, "mobile");
+  assert.equal(responsive.result.viewport.viewport.width, 420);
+  assert.equal(responsive.result.viewport.viewport.height, 700);
+  assert.equal(responsive.result.color.colorScheme, "dark");
+  assert.equal(responsive.result.innerWidth, 420);
+  assert.equal(responsive.result.innerHeight, 700);
+  assert.equal(responsive.result.dark, true);
+  assert.equal(responsive.result.light, false);
+
+  const restored = await runJson(firstSessionId, `
+    await browser.setColorScheme("default");
+    return await browser.setEmulation("none");
+  `);
+  assert.equal(restored.result.emulation, "none");
+  assert.equal(restored.result.colorScheme, "default");
+});
+
 test("covers JavaScript dialog accept, prompt, and dismiss actions", async () => {
   const acceptedAlert = await clickAndResolveDialog(firstSessionId, "#alertButton", "browser.setDialog(true)");
   assert.equal(acceptedAlert.result.action, "set");
@@ -196,7 +229,10 @@ test("requires explicit session selection and isolates multiple sessions", async
 
 async function clickAndResolveDialog(sessionId, selector, resolverCode) {
   const opened = await runJson(sessionId, `
-    const rect = document.querySelector("${selector}").getBoundingClientRect();
+    const target = document.querySelector("${selector}");
+    target.scrollIntoView({ block: "center", inline: "center" });
+    await browser.sleep(50);
+    const rect = target.getBoundingClientRect();
     await browser.leftClick(rect.left + rect.width / 2, rect.top + rect.height / 2);
     return "opened";
   `);

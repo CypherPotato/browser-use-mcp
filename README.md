@@ -248,6 +248,9 @@ Available helpers:
 | `browser.consoleLogs()` | Returns recent console logs, warnings, and errors. |
 | `browser.networkLogs(options?)` | Returns compact recent network requests. |
 | `browser.inspectNetworkRequest(id)` | Returns detailed request/response information for a network request. |
+| `browser.setEmulation(mode)` | Sets responsive emulation to `none`, `tablet`, or `mobile`. |
+| `browser.setViewport(width, height)` | Resizes the emulated viewport in CSS pixels, enabling mobile emulation first when needed. |
+| `browser.setColorScheme(scheme)` | Emulates `prefers-color-scheme` with `default`, `dark`, or `light`. |
 | `browser.setDialog(value)` | Accepts a pending alert/confirm/prompt. |
 | `browser.dismissDialog()` | Dismisses a pending alert/confirm/prompt. |
 

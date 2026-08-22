@@ -452,8 +452,11 @@ function createBrowserRuntimeScript(pendingDialogJson) {
       consoleLogs: () => (window.__browserMcpConsoleLogs || []).slice(-maxConsoleLogItems),
       networkLogs: options => requireHost().networkLogs(options || {}),
       inspectNetworkRequest: id => requireHost().inspectNetworkRequest(id),
+      setColorScheme: scheme => requireHost().setColorScheme(scheme),
       setDialog: value => requireHost().setDialog(value),
-      dismissDialog: () => requireHost().dismissDialog()
+      dismissDialog: () => requireHost().dismissDialog(),
+      setEmulation: mode => requireHost().setEmulation(mode),
+      setViewport: (width, height) => requireHost().setViewport(width, height)
     };
   }
 

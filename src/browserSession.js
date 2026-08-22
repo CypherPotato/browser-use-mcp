@@ -681,6 +681,9 @@ class BrowserSessionManager {
     ipcMain.handle("browser-mcp:inspect-network-request", async (_event, sessionId, id) => this.getSession(sessionId).inspectNetworkRequest(id));
     ipcMain.handle("browser-mcp:set-dialog", async (_event, sessionId, value) => this.getSession(sessionId).setDialog(value));
     ipcMain.handle("browser-mcp:dismiss-dialog", async (_event, sessionId) => this.getSession(sessionId).dismissDialog());
+    ipcMain.handle("browser-mcp:set-emulation-mode", async (_event, sessionId, mode) => this.getSession(sessionId).setEmulation(mode));
+    ipcMain.handle("browser-mcp:set-viewport", async (_event, sessionId, width, height) => this.getSession(sessionId).setViewport(width, height));
+    ipcMain.handle("browser-mcp:set-color-scheme-mode", async (_event, sessionId, scheme) => this.getSession(sessionId).setColorScheme(scheme));
     ipcMain.on("browser-mcp:open-dialog", (event, sessionId, dialog) => {
       const type = dialog?.type || "alert";
       const runtimeEvent = {
@@ -1816,7 +1819,7 @@ window.__browserMcp.snapshot();
       this.emulationMode = normalized;
       this.resizeView();
       this.updateWindowState();
-      return;
+      return this.getViewportState();
     }
 
     this.emulationSize = normalized === "mobile"
@@ -1827,11 +1830,12 @@ window.__browserMcp.snapshot();
     contents.setUserAgent(normalized === "mobile" ? mobileUserAgent : tabletUserAgent);
     await this.applyEmulationMetrics();
     this.updateWindowState();
+    return this.getViewportState();
   }
 
   async resizeEmulatedContent(width, height) {
     if (this.emulationMode === "none") {
-      return;
+      return this.getViewportState();
     }
 
     this.emulationSize = {
@@ -1841,6 +1845,15 @@ window.__browserMcp.snapshot();
     this.resizeView();
     await this.applyEmulationMetrics();
     this.updateWindowState();
+    return this.getViewportState();
+  }
+
+  async setViewport(width, height) {
+    if (this.emulationMode === "none") {
+      await this.setEmulation("mobile");
+    }
+
+    return await this.resizeEmulatedContent(width, height);
   }
 
   async applyEmulationMetrics() {
@@ -1866,6 +1879,25 @@ window.__browserMcp.snapshot();
       features: normalized === "default" ? [] : [{ name: "prefers-color-scheme", value: normalized }]
     });
     this.colorScheme = normalized;
+    return this.getViewportState();
+  }
+
+  getViewportState() {
+    const viewBounds = this.view?.getBounds?.() || null;
+    return {
+      colorScheme: this.colorScheme,
+      emulation: this.emulationMode,
+      scale: this.emulationScale,
+      viewport: this.emulationMode === "none"
+        ? {
+            width: viewBounds?.width ?? null,
+            height: viewBounds?.height ?? null
+          }
+        : {
+            width: this.emulationSize.width,
+            height: this.emulationSize.height
+          }
+    };
   }
 
   async clearCurrentDomainData() {
