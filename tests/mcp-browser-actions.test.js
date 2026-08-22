@@ -20,6 +20,7 @@ let electronProcess = null;
 let client = null;
 let transport = null;
 let firstSessionId = null;
+let importedSessionId = null;
 let secondSessionId = null;
 
 before(async () => {
@@ -31,7 +32,7 @@ before(async () => {
 });
 
 after(async () => {
-  for (const sessionId of [secondSessionId, firstSessionId].filter(Boolean)) {
+  for (const sessionId of [secondSessionId, importedSessionId, firstSessionId].filter(Boolean)) {
     await callTool("browser_toggle_session", { action: "stop", session_id: sessionId }).catch(() => {});
   }
   await transport?.close().catch(() => {});
@@ -44,7 +45,7 @@ test("exposes the public MCP browser tools", async () => {
   const result = await client.listTools();
   assert.deepEqual(
     result.tools.map(tool => tool.name).sort(),
-    ["browser_get_context", "browser_run_actions", "browser_toggle_session"]
+    ["browser_get_context", "browser_import_session", "browser_run_actions", "browser_toggle_session"]
   );
 });
 
@@ -71,6 +72,47 @@ test("starts a local session and covers snapshot, click, and typing", async () =
     };
   `);
   assert.equal(form.result.formResult, "Ada|MCP notes");
+});
+
+test("imports an extension session into a new agent browser", async () => {
+  const imported = await textJson(await callTool("browser_import_session", {
+    session: {
+      version: 1,
+      exportedAt: new Date().toISOString(),
+      url: `${localBaseUrl}/session-a`,
+      localStorage: { localKey: "local value" },
+      sessionStorage: { sessionKey: "session value" },
+      jsCookies: "extensionCookie=synced",
+      cookies: [{
+        domain: "127.0.0.1",
+        hostOnly: true,
+        httpOnly: false,
+        name: "extensionCookie",
+        path: "/",
+        sameSite: "lax",
+        secure: false,
+        session: true,
+        value: "synced"
+      }]
+    }
+  }));
+  assert.equal(imported.action, "imported");
+  assert.equal(imported.cookies, 1);
+  importedSessionId = imported.session_id;
+
+  const state = await runJson(importedSessionId, `
+    return {
+      cookie: document.cookie,
+      local: localStorage.getItem("localKey"),
+      session: sessionStorage.getItem("sessionKey")
+    };
+  `);
+  assert.match(state.result.cookie, /extensionCookie=synced/);
+  assert.equal(state.result.local, "local value");
+  assert.equal(state.result.session, "session value");
+
+  await callTool("browser_toggle_session", { action: "stop", session_id: importedSessionId });
+  importedSessionId = null;
 });
 
 test("covers hover, right click, and left/right drag actions", async () => {

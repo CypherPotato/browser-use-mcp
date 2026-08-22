@@ -580,6 +580,30 @@ class BrowserSessionManager {
       };
     }
 
+    if (action === "import") {
+      const payload = args.session;
+      if (!payload || typeof payload.url !== "string") {
+        throw new Error("Argument session must contain a valid session payload.");
+      }
+
+      const session = await this.createSession("about:blank");
+      try {
+        const imported = await session.importSessionData(payload);
+        await this.publishContext();
+        this.updateTrayMenu();
+        return {
+          action: "imported",
+          process_id: process.pid,
+          session_id: session.id,
+          title: session.title,
+          ...imported
+        };
+      } catch (error) {
+        session.close();
+        throw error;
+      }
+    }
+
     if (action === "stop" || (!action && this.sessions.size > 0)) {
       const session = this.getSessionFromArguments(args);
       const id = session.id;

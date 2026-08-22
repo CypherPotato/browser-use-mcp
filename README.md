@@ -128,13 +128,13 @@ Start it in the background and return after it is healthy:
 browser-mcp-electron --mcp-http-background --url https://example.com --data-dir ~/.browser-mcp
 ```
 
-Pin the local sentinel port:
+The local sentinel uses port `55332` by default so the Session Copy browser extension can discover it. Override the port when needed:
 
 ```bash
-browser-mcp-electron --mcp-http-background --sentinel-port 55332
+browser-mcp-electron --mcp-http-background --sentinel-port 55333
 ```
 
-When `--mcp` runs later, it reuses a healthy sentinel when one exists. If no healthy sentinel exists, it starts one automatically.
+When `--mcp` runs later, it reuses a healthy sentinel when one exists on the requested port. If no healthy sentinel exists, it starts one automatically.
 
 ## CLI reference
 
@@ -153,7 +153,7 @@ browser-mcp-electron --mcp-stdio [--url <url>] [--data-dir <path>]
 | `--mcp-stdio` | Starts the legacy MCP server directly over stdin/stdout. |
 | `--url`, `-u` | Initial browser URL. Defaults to `https://www.google.com`. |
 | `--data-dir` | Browser profile/session directory. Defaults to `~/.browser-mcp`. |
-| `--sentinel-port` | Port for the HTTP sentinel. Defaults to `0`, which means a random available port. |
+| `--sentinel-port` | Port for the HTTP sentinel. Defaults to `55332`; use `0` for a random available port. |
 | `--help`, `-h` | Prints the CLI help. |
 
 ## Tools
@@ -177,6 +177,22 @@ Stop a session:
 {
   "action": "stop",
   "session_id": 1
+}
+```
+
+### `browser_import_session`
+
+Opens a new agent browser window and imports a Session Copy extension payload, including its URL, cookies, `localStorage`, and `sessionStorage`.
+
+```json
+{
+  "session": {
+    "version": 1,
+    "url": "https://example.com",
+    "localStorage": {},
+    "sessionStorage": {},
+    "cookies": []
+  }
 }
 ```
 
@@ -260,7 +276,7 @@ Available helpers:
 | --- | --- | --- |
 | `BROWSER_MCP_DATA_DIR` | Browser profile/session directory. | `~/.browser-mcp` |
 | `BROWSER_MCP_URL` | Initial browser URL. | `https://www.google.com` |
-| `BROWSER_MCP_SENTINEL_PORT` | HTTP sentinel port. Use `0` for a random available port. | `0` |
+| `BROWSER_MCP_SENTINEL_PORT` | HTTP sentinel port. Use `0` for a random available port. | `55332` |
 | `BROWSER_MCP_DEBUG_LOG` | Debug log path used by the launcher and Electron host. | OS temp file |
 | `BROWSER_MCP_RPC_PORT` | Internal RPC port for detached Electron host mode. | unset |
 | `BROWSER_MCP_RPC_TOKEN` | Internal RPC token for detached Electron host mode. | unset |
@@ -298,6 +314,12 @@ npm test
 ```
 
 The test suite starts a local HTTP test page and a Browser MCP HTTP sentinel, then validates the public MCP tools and browser actions.
+
+## Session Copy browser extension
+
+Load `extensions/session_copy/chrome` as an unpacked Chromium extension. Its **Open in agent browser** action exports the active HTTP(S) tab and calls the Browser MCP sentinel at `http://127.0.0.1:55332/mcp`. Keep the default sentinel port when using this action.
+
+The imported session opens in a new agent browser window using the Browser MCP profile. The extension transfers the page URL, cookies, `localStorage`, and `sessionStorage`.
 
 ## Troubleshooting
 

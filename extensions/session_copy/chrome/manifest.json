@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "Session Copy",
-  "version": "0.1.0",
-  "description": "Export and import the current browser session.",
+  "version": "0.2.0",
+  "description": "Export, import, or open the current browser session in Browser MCP.",
   "permissions": [
     "activeTab",
     "clipboardWrite",

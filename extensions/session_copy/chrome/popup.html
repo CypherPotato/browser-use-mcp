@@ -1,18 +1,31 @@
 <!doctype html>
-<html>
+<html lang="en">
 <head>
   <meta charset="utf-8">
-  <title>Session Copy</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Manage session</title>
   <link rel="stylesheet" href="popup.css">
 </head>
 <body>
   <main>
-    <div class="actions">
-      <button id="exportSession" type="button">Export session</button>
-      <button id="importSession" type="button">Import session</button>
-    </div>
-    <textarea id="sessionJson" spellcheck="false" placeholder="Paste session JSON here"></textarea>
-    <div id="status" role="status"></div>
+    <header class="header">
+      <div>
+        <h1>Manage session</h1>
+        <p class="subtitle">Export or paste a session JSON for this browser tab.</p>
+      </div>
+      <div class="actions">
+        <button id="exportSession" type="button">Export</button>
+        <button id="importSession" type="button">Import</button>
+      </div>
+    </header>
+    <section class="editor">
+      <label class="editor-title" for="sessionJson">Session JSON</label>
+      <textarea id="sessionJson" spellcheck="false" placeholder="Paste session JSON here"></textarea>
+    </section>
+    <footer class="footer">
+      <div id="status" role="status" aria-live="polite"></div>
+      <button id="openAgentBrowser" class="agent-button" type="button">Open in agent browser</button>
+    </footer>
   </main>
   <script src="popup.js"></script>
 </body>

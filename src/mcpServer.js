@@ -37,6 +37,20 @@ const tools = [
     }
   },
   {
+    name: "browser_import_session",
+    description: "Opens a new agent browser window and imports a browser-extension session payload into it, including the URL, cookies, localStorage, and sessionStorage.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        session: {
+          type: "object",
+          description: "Session payload exported by the Session Copy browser extension."
+        }
+      },
+      required: ["session"]
+    }
+  },
+  {
     name: "browser_run_actions",
     description: [
       "Runs async JavaScript in the live page. The code is an async function body and receives a browser helper object. The tool waits 500ms after actions and returns a postActionSnapshot of the resulting page state, except when directly returning browser.snapshot().",
@@ -129,6 +143,7 @@ async function startMcpHttpServer(manager, options = {}) {
   const host = "127.0.0.1";
   const server = http.createServer(async (request, response) => {
     try {
+      writeCorsHeaders(request, response);
       if (request.url === "/health" && request.method === "GET") {
         writeJson(response, 200, {
           ok: true,
@@ -209,7 +224,6 @@ function createMcpServer(manager) {
 
 async function handleMcpHttpRequest(manager, transports, request, response) {
   if (request.method === "OPTIONS") {
-    writeCorsHeaders(response);
     response.writeHead(204);
     response.end();
     return;
@@ -287,14 +301,18 @@ function readJsonBody(request) {
   });
 }
 
-function writeCorsHeaders(response) {
-  response.setHeader("Access-Control-Allow-Origin", "http://127.0.0.1");
+function writeCorsHeaders(request, response) {
+  const origin = request.headers.origin;
+  if (origin === "http://127.0.0.1" || origin?.startsWith("chrome-extension://")) {
+    response.setHeader("Access-Control-Allow-Origin", origin);
+    response.setHeader("Vary", "Origin");
+  }
   response.setHeader("Access-Control-Allow-Headers", "Content-Type, Mcp-Session-Id, MCP-Protocol-Version");
   response.setHeader("Access-Control-Allow-Methods", "GET, POST, DELETE, OPTIONS");
+  response.setHeader("Access-Control-Expose-Headers", "Mcp-Session-Id");
 }
 
 function writeJson(response, status, value) {
-  writeCorsHeaders(response);
   response.writeHead(status, { "Content-Type": "application/json" });
   response.end(JSON.stringify(value));
 }
@@ -309,6 +327,13 @@ async function callTool(manager, name, args) {
     return textResult(JSON.stringify({
       sessions: contexts.flatMap(context => context.sessions || [])
     }, null, 2));
+  }
+
+  if (name === "browser_import_session") {
+    return textResult(JSON.stringify(await manager.toggleSession({
+      action: "import",
+      session: args.session
+    }), null, 2));
   }
 
   if (name === "browser_create_session") {

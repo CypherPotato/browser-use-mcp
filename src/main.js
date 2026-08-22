@@ -344,7 +344,7 @@ function parseArguments(args) {
     mcpStdio: false,
     rpcPort: process.env.BROWSER_MCP_RPC_PORT || null,
     rpcToken: process.env.BROWSER_MCP_RPC_TOKEN || null,
-    sentinelPort: process.env.BROWSER_MCP_SENTINEL_PORT || 0,
+    sentinelPort: process.env.BROWSER_MCP_SENTINEL_PORT || 55332,
     url: process.env.BROWSER_MCP_URL || "https://www.google.com"
   };
 
@@ -872,7 +872,7 @@ function helpText() {
     "  --mcp-stdio        Start the legacy MCP server over stdin/stdout.",
     "  --url, -u <url>    Initial browser URL. Defaults to https://www.google.com.",
     "  --data-dir <path>  Profile/session directory. Defaults to ~/.browser-mcp.",
-    "  --sentinel-port    Port for the HTTP sentinel. Defaults to 0 (random available port).",
+    "  --sentinel-port    Port for the HTTP sentinel. Defaults to 55332; use 0 for a random port.",
     "  --help, -h         Show this help.",
     ""
   ].join("\n");
