@@ -4,29 +4,55 @@ const path = require("node:path");
 
 const registryDir = path.join(os.tmpdir(), "browser-mcp-electron-sessions");
 const sentinelFile = path.join(registryDir, "sentinel.json");
+const renameAttempts = 5;
+const renameRetryDelayMs = 10;
 
 function getRegistryFile(pid = process.pid) {
   return path.join(registryDir, `process-${pid}.json`);
 }
 
-async function writeProcessContext(context) {
-  await fs.mkdir(registryDir, { recursive: true });
-  await fs.writeFile(getRegistryFile(context.process_id), JSON.stringify({
-    ...context,
-    updated_at: new Date().toISOString()
-  }, null, 2));
+let pendingWrite = Promise.resolve();
+
+// Other processes read these files at any moment, so each one is replaced whole and writes never overlap.
+function writeContextFile(file, context) {
+  const write = async () => {
+    await fs.mkdir(registryDir, { recursive: true });
+    await fs.writeFile(`${file}.tmp`, JSON.stringify({
+      ...context,
+      updated_at: new Date().toISOString()
+    }, null, 2));
+
+    // Workaround: on Windows a rename fails with EPERM while another process has the target open, and readers open
+    // it at any moment, so the rename is tried again instead of losing the write. It can be removed once readers and
+    // writers take a lock on the file, or the registry stops being a set of files.
+    for (let attempt = 1; ; attempt++) {
+      try {
+        await fs.rename(`${file}.tmp`, file);
+        return;
+      } catch (error) {
+        if (error.code !== "EPERM" || attempt === renameAttempts) {
+          throw error;
+        }
+
+        await new Promise(resolve => setTimeout(resolve, renameRetryDelayMs));
+      }
+    }
+  };
+  pendingWrite = pendingWrite.then(write, write);
+
+  return pendingWrite;
+}
+
+function writeProcessContext(context) {
+  return writeContextFile(getRegistryFile(context.process_id), context);
 }
 
 async function removeProcessContext(pid = process.pid) {
   await fs.rm(getRegistryFile(pid), { force: true });
 }
 
-async function writeSentinelContext(context) {
-  await fs.mkdir(registryDir, { recursive: true });
-  await fs.writeFile(sentinelFile, JSON.stringify({
-    ...context,
-    updated_at: new Date().toISOString()
-  }, null, 2));
+function writeSentinelContext(context) {
+  return writeContextFile(sentinelFile, context);
 }
 
 async function readSentinelContext() {

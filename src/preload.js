@@ -1,20 +1,33 @@
-const { contextBridge, ipcRenderer } = require("electron");
+const { contextBridge, ipcRenderer, webFrame } = require("electron");
 
+const runtimeWorldId = 1001;
 const sessionArg = process.argv.find(arg => arg.startsWith("--browser-mcp-session-id="));
 const sessionId = Number(sessionArg?.split("=")[1]);
 
-const browserMcpHost = {
-  copyAnnotations: () => ipcRenderer.invoke("browser-mcp:copy-annotations", sessionId),
-  dismissDialog: () => ipcRenderer.invoke("browser-mcp:dismiss-dialog", sessionId),
-  inspectNetworkRequest: id => ipcRenderer.invoke("browser-mcp:inspect-network-request", sessionId, id),
-  networkLogs: options => ipcRenderer.invoke("browser-mcp:network-logs", sessionId, options),
-  openDialog: dialog => ipcRenderer.sendSync("browser-mcp:open-dialog", sessionId, dialog),
-  screenshot: () => ipcRenderer.invoke("browser-mcp:screenshot", sessionId),
-  setColorScheme: scheme => ipcRenderer.invoke("browser-mcp:set-color-scheme-mode", sessionId, scheme),
-  setDialog: value => ipcRenderer.invoke("browser-mcp:set-dialog", sessionId, value),
-  setEmulation: mode => ipcRenderer.invoke("browser-mcp:set-emulation-mode", sessionId, mode),
-  setViewport: (width, height) => ipcRenderer.invoke("browser-mcp:set-viewport", sessionId, width, height)
-};
+webFrame.setIsolatedWorldInfo(runtimeWorldId, { name: "browser-mcp" });
 
-contextBridge.exposeInMainWorld("__browserMcpHost", browserMcpHost);
-contextBridge.exposeInIsolatedWorld(1001, "__browserMcpHost", browserMcpHost);
+// The dialog bridge is handed over as a closure, so page scripts cannot call it.
+contextBridge.executeInMainWorld({
+  func: open => {
+    const ask = (type, message, defaultValue = null) => open({
+      type,
+      message: message == null ? "" : String(message),
+      defaultValue
+    });
+
+    window.alert = message => {
+      ask("alert", message);
+    };
+    window.confirm = message => Boolean(ask("confirm", message));
+    window.prompt = (message, defaultValue = "") => {
+      const result = ask("prompt", message, defaultValue == null ? "" : String(defaultValue));
+      return result == null ? null : String(result);
+    };
+  },
+  args: [dialog => ipcRenderer.sendSync("browser-mcp:open-dialog", sessionId, dialog)]
+});
+
+contextBridge.exposeInIsolatedWorld(runtimeWorldId, "__browserMcpHost", {
+  call: (name, args) => ipcRenderer.invoke("browser-mcp:command", sessionId, name, args),
+  copyAnnotations: () => ipcRenderer.invoke("browser-mcp:copy-annotations", sessionId)
+});

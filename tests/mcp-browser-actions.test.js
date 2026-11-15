@@ -1,15 +1,10 @@
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const http = require("node:http");
-const os = require("node:os");
 const path = require("node:path");
-const { spawn } = require("node:child_process");
 const { after, before, test } = require("node:test");
-const { Client } = require("@modelcontextprotocol/sdk/client/index.js");
-const { StreamableHTTPClientTransport } = require("@modelcontextprotocol/sdk/client/streamableHttp.js");
-const { removeSentinelContext } = require("../src/sessionRegistry");
+const { createMcpClient, createToolClient, removeSentinelContext, startMcpHost, stopMcpHost } = require("./support");
 
-const appRoot = path.resolve(__dirname, "..");
 const localPort = Number(process.env.BROWSER_MCP_TEST_PORT || 55331);
 const mcpPort = Number(process.env.BROWSER_MCP_SENTINEL_PORT || 55332);
 const localBaseUrl = `http://127.0.0.1:${localPort}`;
@@ -22,6 +17,10 @@ let transport = null;
 let firstSessionId = null;
 let importedSessionId = null;
 let secondSessionId = null;
+let callTool = null;
+let runJson = null;
+let startBrowserSession = null;
+let textJson = null;
 
 before(async () => {
   webServer = await startTestServer(localPort);
@@ -29,6 +28,7 @@ before(async () => {
   const host = await startMcpHost(mcpPort, complexUrl);
   electronProcess = host.child;
   ({ client, transport } = await createMcpClient(host.url));
+  ({ callTool, runJson, startBrowserSession, textJson } = createToolClient(client));
 });
 
 after(async () => {
@@ -282,39 +282,6 @@ async function clickAndResolveDialog(sessionId, selector, resolverCode) {
   return await runJson(sessionId, `return await ${resolverCode};`);
 }
 
-async function startBrowserSession(url) {
-  const result = await textJson(await callTool("browser_toggle_session", {
-    action: "start",
-    start_url: url
-  }));
-  assert.equal(result.action, "started");
-  return result.session_id;
-}
-
-async function runJson(sessionId, code, timeoutMs = 8000) {
-  return await textJson(await callTool("browser_run_actions", {
-    session_id: sessionId,
-    code,
-    timeout_ms: timeoutMs
-  }));
-}
-
-async function callTool(name, args) {
-  return await client.callTool({ name, arguments: args });
-}
-
-async function textJson(result) {
-  assert.equal(result.content[0].type, "text");
-  return JSON.parse(result.content[0].text);
-}
-
-async function createMcpClient(url) {
-  const nextClient = new Client({ name: "browser-mcp-actions-test", version: "1.0.0" });
-  const nextTransport = new StreamableHTTPClientTransport(new URL(url));
-  await nextClient.connect(nextTransport);
-  return { client: nextClient, transport: nextTransport };
-}
-
 function startTestServer(port) {
   const complexHtml = fs.readFileSync(path.join(__dirname, "browser-mcp-complex.html"), "utf8");
   const server = http.createServer((request, response) => {
@@ -353,73 +320,5 @@ function startTestServer(port) {
       server.off("error", reject);
       resolve(server);
     });
-  });
-}
-
-function startMcpHost(port, startUrl) {
-  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "browser-mcp-actions-test-"));
-  const env = {
-    ...process.env,
-    BROWSER_MCP_SENTINEL_PORT: String(port)
-  };
-  delete env.ELECTRON_RUN_AS_NODE;
-
-  const child = spawn(process.execPath, [
-    path.join(appRoot, "src", "main.js"),
-    "--mcp-http",
-    "--data-dir",
-    dataDir,
-    "--url",
-    startUrl,
-    "--sentinel-port",
-    String(port)
-  ], {
-    cwd: appRoot,
-    env,
-    stdio: ["ignore", "pipe", "pipe"],
-    windowsHide: true
-  });
-
-  return new Promise((resolve, reject) => {
-    let output = "";
-    const timer = setTimeout(() => {
-      child.kill();
-      reject(new Error(`Browser MCP HTTP host did not start on port ${port}. Output:\n${output}`));
-    }, 20000);
-    const finish = callback => value => {
-      clearTimeout(timer);
-      child.off("exit", onExit);
-      callback(value);
-    };
-    const onData = chunk => {
-      output += chunk.toString("utf8");
-      const matches = [...output.matchAll(/Browser MCP HTTP sentinel listening at (http:\/\/127\.0\.0\.1:\d+\/mcp)/g)];
-      const match = matches.at(-1);
-      if (match?.[1] === `http://127.0.0.1:${port}/mcp`) {
-        finish(resolve)({ child, url: match[1] });
-      }
-    };
-    const onExit = code => {
-      finish(reject)(new Error(`Browser MCP HTTP host exited before startup with code ${code}. Output:\n${output}`));
-    };
-
-    child.stdout.on("data", onData);
-    child.stderr.on("data", onData);
-    child.once("exit", onExit);
-  });
-}
-
-function stopMcpHost(child) {
-  if (!child || child.exitCode !== null) {
-    return Promise.resolve();
-  }
-
-  return new Promise(resolve => {
-    const timer = setTimeout(resolve, 5000);
-    child.once("exit", () => {
-      clearTimeout(timer);
-      resolve();
-    });
-    child.kill();
   });
 }

@@ -14,8 +14,8 @@
   "scripts": {
     "start": "node src/main.js",
     "mcp": "node src/main.js --mcp",
-    "check": "node --check src/main.js && node --check src/mcpServer.js && node --check src/browserSession.js && node --check src/browserRuntime.js && node --check src/preload.js && node --check tests/mcp-browser-actions.test.js && node --check src/sessionRegistry.js",
-    "test": "node --test tests/mcp-browser-actions.test.js"
+    "check": "node --check src/main.js && node --check src/mcpServer.js && node --check src/browserSession.js && node --check src/browserRuntime.js && node --check src/commands.js && node --check src/elements.js && node --check src/input.js && node --check src/network.js && node --check src/vault.js && node --check src/pageScripts.js && node --check src/reader.js && node --check src/windowTemplates.js && node --check src/preload.js && node --check src/sessionRegistry.js && node --check tests/support.js && node --check tests/fixture-server.js && node --check tests/mcp-browser-actions.test.js && node --check tests/mcp-agent-commands.test.js",
+    "test": "node --test --test-concurrency=1 tests/mcp-browser-actions.test.js tests/mcp-agent-commands.test.js"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.29.0",

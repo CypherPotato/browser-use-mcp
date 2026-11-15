@@ -137,6 +137,7 @@ async function startDetachedElectronHost(options) {
   });
 
   const envAssignments = [
+    ["BROWSER_MCP_CONFIRM_ACTIONS", options.confirmActions],
     ["BROWSER_MCP_DEBUG_LOG", debugLogPath]
   ].map(([key, value]) => `$env:${key}=${toPowerShellString(value)}`).join("; ");
   const hostArguments = [
@@ -226,6 +227,10 @@ async function ensureMcpHttpSentinel(options, { background = true } = {}) {
     (!requestedPort || requestedPort === existingPort) &&
     await isHttpEndpointAlive(existing.health_url || existing.url.replace(/\/mcp$/, "/health"))
   ) {
+    if (options.confirmActions && existing.confirm_actions !== options.confirmActions) {
+      throw new Error("A Browser MCP sentinel is already running with a different --confirm-actions list, so this list would not be applied. Stop that sentinel first.");
+    }
+
     return existing;
   }
 
@@ -270,10 +275,17 @@ function startElectronApp() {
   app.commandLine.appendSwitch("ignore-certificate-errors");
   app.commandLine.appendSwitch("no-sandbox");
   app.commandLine.appendSwitch("disable-gpu-sandbox");
+  app.commandLine.appendSwitch("disable-site-isolation-trials");
+  // With paint holding, clicks sent in the first half second after a navigation are dropped.
+  app.commandLine.appendSwitch("disable-features", "PaintHolding");
+
+  // Electron prints its own security warnings to every page console, where the agent would read them as page issues.
+  process.env.ELECTRON_DISABLE_SECURITY_WARNINGS = "true";
 
   app.whenReady()
     .then(async () => {
       const manager = new BrowserSessionManager({
+        confirmActions: options.confirmActions.split(",").map(name => name.trim()).filter(Boolean),
         dataDir: options.dataDir,
         startUrl: options.url
       });
@@ -315,6 +327,7 @@ async function startElectronHttpSentinel(manager, options) {
   const httpServer = await startMcpHttpServer(manager, { port: options.sentinelPort });
   const healthUrl = `http://${httpServer.host}:${httpServer.port}/health`;
   const publishSentinel = () => writeSentinelContext({
+    confirm_actions: options.confirmActions,
     health_url: healthUrl,
     process_id: process.pid,
     url: httpServer.url
@@ -335,6 +348,7 @@ function parseArguments(args) {
   const options = {
     browserMcpHost: process.env.BROWSER_MCP_HOST === "1",
     browserMcpHttpHost: process.env.BROWSER_MCP_HTTP_HOST === "1",
+    confirmActions: process.env.BROWSER_MCP_CONFIRM_ACTIONS || "",
     dataDir: process.env.BROWSER_MCP_DATA_DIR || path.join(os.homedir(), ".browser-mcp"),
     debugLog: process.env.BROWSER_MCP_DEBUG_LOG || null,
     help: false,
@@ -395,6 +409,11 @@ function parseArguments(args) {
       continue;
     }
 
+    if (arg === "--confirm-actions") {
+      options.confirmActions = readValue(args, ++index, arg);
+      continue;
+    }
+
     if (arg === "--data-dir") {
       options.dataDir = expandHome(readValue(args, ++index, arg));
       continue;
@@ -430,6 +449,7 @@ function parseArguments(args) {
 function createElectronEnv(options) {
   return createElectronProcessEnv({
     ...process.env,
+    BROWSER_MCP_CONFIRM_ACTIONS: options.confirmActions,
     BROWSER_MCP_DATA_DIR: options.dataDir,
     BROWSER_MCP_URL: options.url
   });
@@ -873,6 +893,12 @@ function helpText() {
     "  --url, -u <url>    Initial browser URL. Defaults to https://www.google.com.",
     "  --data-dir <path>  Profile/session directory. Defaults to ~/.browser-mcp.",
     "  --sentinel-port    Port for the HTTP sentinel. Defaults to 55332; use 0 for a random port.",
+    "  --confirm-actions <list>",
+    "                     Comma-separated browser helpers that must be confirmed before they run. Accepts helper",
+    "                     names (click, fill, upload, ...) or the categories navigate, click, fill, upload,",
+    "                     download, network, state. A gated helper returns a confirmationId; run",
+    "                     browser.confirm(id) to execute it or browser.deny(id) to discard it.",
+    "                     Defaults to BROWSER_MCP_CONFIRM_ACTIONS, or no confirmation.",
     "  --help, -h         Show this help.",
     ""
   ].join("\n");

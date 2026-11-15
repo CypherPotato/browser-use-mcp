@@ -1,0 +1,780 @@
+<!doctype html>
+<html lang="en">
+
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Browser MCP Agent Fixture</title>
+    <style>
+        * {
+            box-sizing: border-box;
+        }
+
+        body {
+            margin: 16px;
+            font-family: Arial, sans-serif;
+            background: #f6f8fb;
+            color: #172033;
+        }
+
+        section {
+            border: 1px solid #d9e1ec;
+            border-radius: 6px;
+            background: white;
+            margin: 0 0 14px;
+            padding: 12px;
+        }
+
+        button,
+        input,
+        textarea,
+        select {
+            font: inherit;
+            margin: 4px;
+            padding: 6px 8px;
+        }
+
+        iframe {
+            border: 1px solid #9db1c9;
+            height: 150px;
+            width: 320px;
+        }
+
+        .box {
+            align-items: center;
+            border: 2px solid #8fa9c5;
+            border-radius: 6px;
+            display: inline-flex;
+            height: 70px;
+            justify-content: center;
+            margin: 6px;
+            user-select: none;
+            width: 160px;
+        }
+
+        #cssHover {
+            background-color: rgb(238, 244, 251);
+            display: inline-block;
+            padding: 10px;
+        }
+
+        #cssHover:hover {
+            background-color: rgb(213, 242, 227);
+        }
+
+        #hoverReveal {
+            display: none;
+        }
+
+        #cssHover:hover #hoverReveal {
+            display: inline;
+        }
+
+        #richText {
+            border: 1px solid #9db1c9;
+            min-height: 36px;
+            padding: 6px 8px;
+        }
+
+        #customCheckboxInput {
+            height: 1px;
+            opacity: 0;
+            pointer-events: none;
+            position: absolute;
+            width: 1px;
+        }
+
+        #customCheckbox .mark {
+            border: 2px solid #8fa9c5;
+            display: inline-block;
+            height: 16px;
+            vertical-align: middle;
+            width: 16px;
+        }
+
+        #customCheckboxInput:checked + .mark {
+            background: #2f9665;
+        }
+
+        [role="combobox"],
+        [role="option"],
+        #plainClickable {
+            cursor: pointer;
+        }
+
+        [role="combobox"] {
+            border: 1px solid #9db1c9;
+            display: inline-block;
+            padding: 6px 8px;
+        }
+
+        [role="listbox"] {
+            border: 1px solid #9db1c9;
+            list-style: none;
+            margin: 4px;
+            padding: 0;
+            width: 180px;
+        }
+
+        [role="option"] {
+            padding: 4px 8px;
+        }
+
+        [role="option"][aria-selected="true"] {
+            background: #d5f2e3;
+        }
+
+        #mouseArea {
+            background: #f3f6fa;
+            border: 2px solid #8fa9c5;
+            height: 160px;
+            width: 300px;
+        }
+
+        #scrollBox {
+            border: 1px solid #9db1c9;
+            height: 120px;
+            overflow: auto;
+        }
+
+        #scrollBox .spacer {
+            height: 800px;
+        }
+
+        #coverStage {
+            display: inline-block;
+            position: relative;
+        }
+
+        #overlay {
+            background: rgba(23, 32, 51, 0.7);
+            color: white;
+            inset: 0;
+            position: absolute;
+        }
+
+        #plainClickable,
+        #focusable {
+            display: inline-block;
+            padding: 8px;
+        }
+    </style>
+</head>
+
+<body>
+    <h1>Browser MCP Agent Fixture</h1>
+    <a id="docsLink" href="/page-a">Go to page A</a>
+    <img id="logo" alt="Fixture logo" width="48" height="48"
+        src="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 48 48'%3E%3Crect width='48' height='48' fill='%232f9665'/%3E%3C/svg%3E">
+    <hr>
+
+    <section id="pointerSection">
+        <h2>Pointer</h2>
+        <button id="clickButton">Click target</button>
+        <p>Clicks <span id="clickCount">0</span>, double clicks <span id="dblCount">0</span>, trusted <span id="trusted">none</span></p>
+        <div id="cssHover">CSS hover <span id="hoverReveal">Revealed by hover</span></div>
+        <button id="titledButton" title="Helpful title">Titled</button>
+        <button id="testIdButton" data-testid="fixture-testid">Test id button</button>
+        <p id="htmlSample">Plain <strong>bold</strong> text</p>
+    </section>
+
+    <section id="inputsSection">
+        <h2>Text inputs</h2>
+        <label for="textInput">Text field</label>
+        <input id="textInput">
+        <label for="numberInput">Number field</label>
+        <input id="numberInput" type="number">
+        <label for="emailInput">Email field</label>
+        <input id="emailInput" type="email" placeholder="name@example.com">
+        <label for="notesArea">Notes area</label>
+        <textarea id="notesArea" rows="3"></textarea>
+        <div id="richText" contenteditable="true" role="textbox" aria-label="Rich text"></div>
+        <input id="readonlyInput" aria-label="Read only field" value="Read only value" readonly>
+        <input id="disabledInput" aria-label="Disabled field" value="Disabled value" disabled>
+        <input id="controlledInput" aria-label="Controlled field">
+        <p>Controlled model <span id="controlledMirror"></span></p>
+    </section>
+
+    <section id="formSection">
+        <h2>Form</h2>
+        <form id="enterForm">
+            <label for="formInput">Search query</label>
+            <input id="formInput" name="query">
+        </form>
+        <p id="formResult">No submission</p>
+    </section>
+
+    <section id="checksSection">
+        <h2>Choices</h2>
+        <label><input type="checkbox" id="nativeCheckbox"> Native checkbox</label>
+        <label><input type="radio" name="plan" id="radioBasic" value="basic"> Basic plan</label>
+        <label><input type="radio" name="plan" id="radioPro" value="pro"> Pro plan</label>
+        <button id="ariaSwitch" role="switch" aria-checked="false">Notifications</button>
+        <label id="customCheckbox"><input type="checkbox" id="customCheckboxInput"><span class="mark"></span> Custom checkbox</label>
+    </section>
+
+    <section id="selectsSection">
+        <h2>Selects</h2>
+        <label for="nativeSelect">Fruit</label>
+        <select id="nativeSelect">
+            <option value="">Choose a fruit</option>
+            <option value="apple">Apple</option>
+            <option value="banana">Banana</option>
+            <option value="cherry">Cherry</option>
+        </select>
+        <label for="multiSelect">Toppings</label>
+        <select id="multiSelect" multiple size="4">
+            <option value="cheese">Cheese</option>
+            <option value="olives">Olives</option>
+            <option value="onion">Onion</option>
+            <option value="pepper">Pepper</option>
+        </select>
+        <div id="ariaCombobox" role="combobox" tabindex="0" aria-label="Color" aria-haspopup="listbox"
+            aria-controls="ariaListbox" aria-expanded="false">Choose a color</div>
+        <ul id="ariaListbox" role="listbox" aria-label="Color options" hidden>
+            <li role="option" data-value="red" aria-selected="false">Red</li>
+            <li role="option" data-value="green" aria-selected="false">Green</li>
+            <li role="option" data-value="blue" aria-selected="false">Blue</li>
+        </ul>
+        <ul id="sizeListbox" role="listbox" aria-label="Size" tabindex="0">
+            <li role="option" data-value="small" aria-selected="false">Small</li>
+            <li role="option" data-value="medium" aria-selected="false">Medium</li>
+            <li role="option" data-value="large" aria-selected="false">Large</li>
+        </ul>
+    </section>
+
+    <section id="keyboardSection">
+        <h2>Keyboard</h2>
+        <div id="keyArea" class="box" tabindex="0">Key area</div>
+        <pre id="keyLog"></pre>
+    </section>
+
+    <section id="mouseSection">
+        <h2>Mouse</h2>
+        <div id="mouseArea"></div>
+        <div id="mouseDragSource" class="box">Mouse drag source</div>
+        <div id="mouseDropZone" class="box">Mouse drop zone</div>
+        <div id="scrollBox" role="region" aria-label="Scrollable area" tabindex="0">
+            <div class="spacer">Scrollable content</div>
+        </div>
+    </section>
+
+    <section id="dragSection">
+        <h2>Drag and drop</h2>
+        <div id="dragSource" class="box" draggable="true">Drag source</div>
+        <div id="dropTarget" class="box">Drop target</div>
+        <p id="dropResult">Nothing dropped</p>
+    </section>
+
+    <section id="filesSection">
+        <h2>Files</h2>
+        <label for="fileInput">Single file</label>
+        <input type="file" id="fileInput">
+        <label for="multiFileInput">Multiple files</label>
+        <input type="file" id="multiFileInput" multiple>
+        <button id="chooseFileButton">Choose file</button>
+        <input type="file" id="hiddenFileInput" hidden>
+        <p id="fileList">No files</p>
+        <p id="uploadResult">No upload</p>
+    </section>
+
+    <section id="downloadsSection">
+        <h2>Downloads</h2>
+        <a id="downloadLink" href="/download/report.csv" download>Download report</a>
+        <button id="blobDownloadButton">Download blob</button>
+    </section>
+
+    <section id="shadowSection">
+        <h2>Shadow DOM</h2>
+        <open-card id="openCard"></open-card>
+        <closed-card id="closedCard"></closed-card>
+    </section>
+
+    <section id="framesSection">
+        <h2>Frames</h2>
+        <iframe id="sameFrame" title="Same origin frame" src="/frame?label=Same"></iframe>
+        <iframe id="crossFrame" title="Cross origin frame" src="__CROSS_ORIGIN__/frame?label=Cross"></iframe>
+        <iframe id="nestedFrame" title="Nested frame" src="/nested"></iframe>
+    </section>
+
+    <section id="networkSection">
+        <h2>Network</h2>
+        <button id="fetchButton">Fetch data</button>
+        <button id="crossPostButton">Post cross origin</button>
+        <button id="slowButton">Fetch slow</button>
+        <p id="fetchResult">No fetch</p>
+        <p id="crossPostResult">No post</p>
+        <p id="slowResult">No slow fetch</p>
+    </section>
+
+    <section id="storageSection">
+        <h2>Storage</h2>
+        <button id="writeStorageButton">Write stored values</button>
+        <button id="readStorageButton">Read stored values</button>
+        <p id="storageResult">Nothing read</p>
+    </section>
+
+    <section id="clipboardSection">
+        <h2>Clipboard</h2>
+        <button id="copyButton">Copy text</button>
+        <input id="pasteInput" aria-label="Paste field">
+        <p id="clipboardResult">Nothing copied</p>
+    </section>
+
+    <section id="dynamicSection">
+        <h2>Dynamic content</h2>
+        <button id="delayedButton">Show delayed</button>
+        <button id="attachButton">Attach hidden node</button>
+        <button id="vanishButton">Hide banner</button>
+        <button id="detachButton">Remove note</button>
+        <button id="textChangeButton">Change status</button>
+        <p id="vanishing">Vanishing banner</p>
+        <p id="detachable">Detachable note</p>
+        <p id="statusText" data-next="Status: ready">Status: idle</p>
+        <div id="dynamicStage"></div>
+        <div id="emptyBox"></div>
+        <template id="delayedTemplate">
+            <p id="delayed">Delayed content</p>
+        </template>
+        <template id="attachedTemplate">
+            <p id="attachedHidden" hidden>Attached hidden node</p>
+        </template>
+    </section>
+
+    <section id="duplicatesSection">
+        <h2>Duplicates and stale nodes</h2>
+        <button id="duplicateOne" class="duplicate">Duplicate action</button>
+        <button id="duplicateTwo" class="duplicate">Duplicate action</button>
+        <p id="duplicateResult">No duplicate clicked</p>
+        <span id="staleHost"><button id="staleButton">Recreate me</button></span>
+        <p>Recreated <span id="staleCount">0</span> times</p>
+    </section>
+
+    <section id="overlaySection">
+        <h2>Overlay</h2>
+        <div id="coverStage">
+            <button id="coveredButton">Covered action</button>
+            <div id="overlay">Overlay</div>
+        </div>
+        <button id="removeOverlayButton">Remove overlay</button>
+        <p id="coveredResult">0</p>
+    </section>
+
+    <section id="plainSection">
+        <h2>Plain elements</h2>
+        <div id="plainClickable">Plain clickable</div>
+        <div id="focusable" tabindex="0">Focusable block</div>
+        <p id="plainResult">0</p>
+    </section>
+
+    <section id="historySection">
+        <h2>History</h2>
+        <a id="hashLink" href="#hash-target">Jump to hash target</a>
+        <button id="pushStateButton">Push history state</button>
+        <p id="hash-target">Hash target</p>
+    </section>
+
+    <script type="application/json" id="agentState"></script>
+
+    <script>
+        const $ = id => document.getElementById(id);
+        const maxLogItems = 60;
+        const state = {
+            click: { clicks: 0, dblclicks: 0, contextMenus: 0, detail: 0, holdMs: 0, trusted: null },
+            inputTrusted: {},
+            controlled: "",
+            form: { submits: 0, value: "", enterTrusted: null },
+            checkboxClickTrusted: null,
+            selectChanges: 0,
+            combobox: { value: "", label: "" },
+            listbox: "",
+            keys: [],
+            keyUps: [],
+            mouse: [],
+            mouseDrag: { started: false, movesWithButton: 0, dropped: false },
+            html5Drag: { started: false, entered: false, dropped: false, data: "", trusted: null },
+            files: { input: null, selected: [], trusted: null, upload: null },
+            shadow: { openClicks: 0, openValue: "", openTrusted: null, closedClicks: 0 },
+            frames: {},
+            pasted: "",
+            duplicate: "",
+            staleClicks: 0,
+            covered: 0,
+            overlayClicks: 0,
+            plainClicks: 0,
+            focusableFocuses: 0,
+            logoHovers: 0,
+            titledClicks: 0,
+            testIdClicks: 0,
+            history: { popstates: 0, hashchanges: 0 }
+        };
+        const record = (list, entry) => {
+            list.push(entry);
+            if (list.length > maxLogItems) {
+                list.shift();
+            }
+        };
+
+        let pressedAt = 0;
+        $("clickButton").addEventListener("mousedown", event => {
+            pressedAt = event.timeStamp;
+        });
+        $("clickButton").addEventListener("mouseup", event => {
+            state.click.holdMs = Math.round(event.timeStamp - pressedAt);
+        });
+        $("clickButton").addEventListener("click", event => {
+            state.click.clicks++;
+            state.click.detail = event.detail;
+            state.click.trusted = event.isTrusted;
+            $("clickCount").textContent = String(state.click.clicks);
+            $("trusted").textContent = String(event.isTrusted);
+        });
+        $("clickButton").addEventListener("dblclick", event => {
+            state.click.dblclicks++;
+            state.click.trusted = event.isTrusted;
+            $("dblCount").textContent = String(state.click.dblclicks);
+            $("trusted").textContent = String(event.isTrusted);
+        });
+        $("clickButton").addEventListener("contextmenu", event => {
+            event.preventDefault();
+            state.click.contextMenus++;
+        });
+        $("logo").addEventListener("mouseenter", () => {
+            state.logoHovers++;
+        });
+        $("titledButton").addEventListener("click", () => {
+            state.titledClicks++;
+        });
+        $("testIdButton").addEventListener("click", () => {
+            state.testIdClicks++;
+        });
+
+        document.addEventListener("input", event => {
+            if (event.target.id) {
+                state.inputTrusted[event.target.id] = event.isTrusted;
+            }
+        }, true);
+        $("controlledInput").addEventListener("input", event => {
+            if (event.isTrusted) {
+                state.controlled = event.target.value;
+            } else {
+                event.target.value = state.controlled;
+            }
+            $("controlledMirror").textContent = state.controlled;
+        });
+
+        $("formInput").addEventListener("keydown", event => {
+            if (event.key === "Enter") {
+                state.form.enterTrusted = event.isTrusted;
+            }
+        });
+        $("enterForm").addEventListener("submit", event => {
+            event.preventDefault();
+            state.form.submits++;
+            state.form.value = $("formInput").value;
+            $("formResult").textContent = `submitted:${state.form.value}`;
+        });
+
+        $("nativeCheckbox").addEventListener("click", event => {
+            state.checkboxClickTrusted = event.isTrusted;
+        });
+        $("ariaSwitch").addEventListener("click", event => {
+            event.currentTarget.setAttribute("aria-checked", String(event.currentTarget.getAttribute("aria-checked") !== "true"));
+        });
+
+        const setExpanded = expanded => {
+            $("ariaCombobox").setAttribute("aria-expanded", String(expanded));
+            $("ariaListbox").hidden = !expanded;
+        };
+        const chooseOption = event => {
+            const option = event.target.closest("[role=option]");
+            if (!option) {
+                return null;
+            }
+
+            for (const item of option.parentElement.children) {
+                item.setAttribute("aria-selected", String(item === option));
+            }
+            return option;
+        };
+        for (const id of ["nativeSelect", "multiSelect"]) {
+            $(id).addEventListener("change", () => {
+                state.selectChanges++;
+            });
+        }
+        $("ariaCombobox").addEventListener("click", () => setExpanded($("ariaCombobox").getAttribute("aria-expanded") !== "true"));
+        $("ariaListbox").addEventListener("click", event => {
+            const option = chooseOption(event);
+            if (option) {
+                state.combobox = { value: option.dataset.value, label: option.textContent };
+                $("ariaCombobox").textContent = option.textContent;
+                setExpanded(false);
+            }
+        });
+        $("sizeListbox").addEventListener("click", event => {
+            state.listbox = chooseOption(event)?.dataset.value || state.listbox;
+        });
+
+        document.addEventListener("keydown", event => {
+            record(state.keys, {
+                key: event.key,
+                code: event.code,
+                ctrlKey: event.ctrlKey,
+                shiftKey: event.shiftKey,
+                trusted: event.isTrusted,
+                target: event.target.id || null
+            });
+            $("keyLog").textContent += `${event.key}|${event.code}|ctrl=${event.ctrlKey}|shift=${event.shiftKey}\n`;
+        }, true);
+        document.addEventListener("keyup", event => {
+            record(state.keyUps, { key: event.key, code: event.code, trusted: event.isTrusted });
+        }, true);
+        $("keyArea").addEventListener("keydown", event => {
+            if (event.key.startsWith("Arrow")) {
+                event.preventDefault();
+            }
+        });
+
+        for (const type of ["mousemove", "mousedown", "mouseup", "wheel"]) {
+            $("mouseArea").addEventListener(type, event => {
+                if (type === "wheel") {
+                    event.preventDefault();
+                }
+                record(state.mouse, {
+                    type,
+                    x: event.clientX,
+                    y: event.clientY,
+                    button: event.button,
+                    buttons: event.buttons,
+                    deltaX: event.deltaX ?? null,
+                    deltaY: event.deltaY ?? null,
+                    trusted: event.isTrusted
+                });
+            }, { passive: false });
+        }
+        $("mouseArea").addEventListener("contextmenu", event => event.preventDefault());
+
+        let mouseDragging = false;
+        $("mouseDragSource").addEventListener("mousedown", () => {
+            mouseDragging = true;
+            state.mouseDrag.started = true;
+        });
+        document.addEventListener("mousemove", event => {
+            if (mouseDragging && event.buttons === 1) {
+                state.mouseDrag.movesWithButton++;
+            }
+        });
+        document.addEventListener("mouseup", event => {
+            if (!mouseDragging) {
+                return;
+            }
+
+            mouseDragging = false;
+            const zone = $("mouseDropZone").getBoundingClientRect();
+            state.mouseDrag.dropped = event.clientX >= zone.left && event.clientX <= zone.right
+                && event.clientY >= zone.top && event.clientY <= zone.bottom;
+        });
+
+        $("dragSource").addEventListener("dragstart", event => {
+            state.html5Drag.started = true;
+            event.dataTransfer.effectAllowed = "move";
+            event.dataTransfer.setData("text/plain", "fixture-payload");
+        });
+        $("dropTarget").addEventListener("dragenter", event => {
+            event.preventDefault();
+            state.html5Drag.entered = true;
+        });
+        $("dropTarget").addEventListener("dragover", event => event.preventDefault());
+        $("dropTarget").addEventListener("drop", event => {
+            event.preventDefault();
+            state.html5Drag.dropped = true;
+            state.html5Drag.trusted = event.isTrusted;
+            state.html5Drag.data = event.dataTransfer.getData("text/plain");
+            $("dropResult").textContent = `dropped:${state.html5Drag.data}`;
+        });
+
+        $("chooseFileButton").addEventListener("click", () => $("hiddenFileInput").click());
+        for (const id of ["fileInput", "multiFileInput", "hiddenFileInput"]) {
+            $(id).addEventListener("change", async event => {
+                const files = [...event.target.files];
+                const form = new FormData();
+                for (const file of files) {
+                    form.append("files", file);
+                }
+
+                state.files = {
+                    input: id,
+                    selected: files.map(file => ({ name: file.name, size: file.size })),
+                    trusted: event.isTrusted,
+                    upload: null
+                };
+                $("fileList").textContent = files.map(file => `${file.name} (${file.size} bytes)`).join(", ");
+                $("uploadResult").textContent = "uploading";
+                state.files.upload = await (await fetch("/upload", { method: "POST", body: form })).json();
+                $("uploadResult").textContent = JSON.stringify(state.files.upload);
+            });
+        }
+
+        $("blobDownloadButton").addEventListener("click", () => {
+            const link = document.createElement("a");
+            link.href = URL.createObjectURL(new Blob(["blob,fixture\n3,4\n"], { type: "text/csv" }));
+            link.download = "blob-report.csv";
+            link.click();
+        });
+
+        customElements.define("open-card", class extends HTMLElement {
+            constructor() {
+                super();
+                const root = this.attachShadow({ mode: "open" });
+                root.innerHTML = "<button id=\"shadowButton\">Open shadow button</button> <input id=\"shadowInput\" aria-label=\"Open shadow input\"> <span id=\"shadowResult\">0</span>";
+                root.getElementById("shadowButton").addEventListener("click", () => {
+                    root.getElementById("shadowResult").textContent = String(++state.shadow.openClicks);
+                });
+                root.getElementById("shadowInput").addEventListener("input", event => {
+                    state.shadow.openValue = event.target.value;
+                    state.shadow.openTrusted = event.isTrusted;
+                });
+            }
+        });
+        customElements.define("closed-card", class extends HTMLElement {
+            constructor() {
+                super();
+                const root = this.attachShadow({ mode: "closed" });
+                root.innerHTML = "<button id=\"closedButton\">Closed shadow button</button> <span id=\"closedResult\">0</span>";
+                root.getElementById("closedButton").addEventListener("click", () => {
+                    root.getElementById("closedResult").textContent = String(++state.shadow.closedClicks);
+                });
+            }
+        });
+
+        window.addEventListener("message", event => {
+            if (event.data?.fixtureFrame) {
+                state.frames[event.data.fixtureFrame] = { ...event.data, origin: event.origin };
+            }
+        });
+
+        const showResponse = async (id, request) => {
+            $(id).textContent = "pending";
+            try {
+                const response = await request;
+                $(id).textContent = `${response.status}:${await response.text()}`;
+            } catch (error) {
+                $(id).textContent = `error:${error.message}`;
+            }
+        };
+        $("fetchButton").addEventListener("click", () => showResponse("fetchResult", fetch("/api/data")));
+        $("crossPostButton").addEventListener("click", () => showResponse(
+            "crossPostResult",
+            fetch("__CROSS_ORIGIN__/api/echo", { method: "POST", body: "cross payload" })
+        ));
+        $("slowButton").addEventListener("click", () => showResponse("slowResult", fetch("/api/slow")));
+
+        $("writeStorageButton").addEventListener("click", () => {
+            localStorage.setItem("fixture-local", "local-value");
+            sessionStorage.setItem("fixture-session", "session-value");
+            document.cookie = "fixture-cookie=cookie-value; path=/";
+        });
+        $("readStorageButton").addEventListener("click", () => {
+            $("storageResult").textContent = JSON.stringify({
+                local: { ...localStorage },
+                session: { ...sessionStorage },
+                cookie: document.cookie
+            });
+        });
+
+        $("copyButton").addEventListener("click", async () => {
+            $("clipboardResult").textContent = await navigator.clipboard.writeText("fixture clipboard text")
+                .then(() => "copied", error => `error:${error.message}`);
+        });
+        $("pasteInput").addEventListener("paste", event => {
+            state.pasted = event.clipboardData.getData("text/plain");
+        });
+
+        const later = (id, delay, action) => $(id).addEventListener("click", () => setTimeout(action, delay));
+        later("delayedButton", 400, () => $("dynamicStage").append($("delayedTemplate").content.cloneNode(true)));
+        later("attachButton", 300, () => $("dynamicStage").append($("attachedTemplate").content.cloneNode(true)));
+        later("vanishButton", 300, () => {
+            $("vanishing").hidden = true;
+        });
+        later("detachButton", 300, () => $("detachable").remove());
+        later("textChangeButton", 300, () => {
+            $("statusText").textContent = $("statusText").dataset.next;
+        });
+
+        for (const button of document.querySelectorAll(".duplicate")) {
+            button.addEventListener("click", () => {
+                state.duplicate = button.id;
+                $("duplicateResult").textContent = button.id;
+            });
+        }
+        const recreateOnClick = button => button.addEventListener("click", () => {
+            const replacement = button.cloneNode(true);
+            state.staleClicks++;
+            $("staleCount").textContent = String(state.staleClicks);
+            button.replaceWith(replacement);
+            recreateOnClick(replacement);
+        });
+        recreateOnClick($("staleButton"));
+
+        $("coveredButton").addEventListener("click", () => {
+            $("coveredResult").textContent = String(++state.covered);
+        });
+        $("overlay").addEventListener("click", () => {
+            state.overlayClicks++;
+        });
+        $("removeOverlayButton").addEventListener("click", () => $("overlay").remove());
+
+        $("plainClickable").addEventListener("click", () => {
+            $("plainResult").textContent = String(++state.plainClicks);
+        });
+        $("focusable").addEventListener("focus", () => {
+            state.focusableFocuses++;
+        });
+
+        $("pushStateButton").addEventListener("click", () => history.pushState({ pushed: true }, "", "/agent?view=pushed"));
+        window.addEventListener("popstate", () => {
+            state.history.popstates++;
+        });
+        window.addEventListener("hashchange", () => {
+            state.history.hashchanges++;
+        });
+
+        window.getAgentState = () => ({
+            ...state,
+            cssHover: getComputedStyle($("cssHover")).backgroundColor === "rgb(213, 242, 227)",
+            inputs: {
+                text: $("textInput").value,
+                number: $("numberInput").value,
+                email: $("emailInput").value,
+                notes: $("notesArea").value,
+                rich: $("richText").textContent,
+                readonly: $("readonlyInput").value,
+                disabled: $("disabledInput").value,
+                controlled: $("controlledInput").value,
+                form: $("formInput").value,
+                paste: $("pasteInput").value
+            },
+            checked: {
+                native: $("nativeCheckbox").checked,
+                radio: document.querySelector("input[name=plan]:checked")?.value || null,
+                switch: $("ariaSwitch").getAttribute("aria-checked") === "true",
+                custom: $("customCheckboxInput").checked
+            },
+            selected: {
+                native: $("nativeSelect").value,
+                multiple: [...$("multiSelect").selectedOptions].map(option => option.value),
+                comboboxExpanded: $("ariaCombobox").getAttribute("aria-expanded") === "true"
+            },
+            scrollTop: $("scrollBox").scrollTop,
+            location: { path: location.pathname + location.search, hash: location.hash }
+        });
+
+        const publish = () => {
+            $("agentState").textContent = JSON.stringify(window.getAgentState());
+        };
+        document.addEventListener("agent-state", publish);
+        publish();
+    </script>
+</body>
+
+</html>

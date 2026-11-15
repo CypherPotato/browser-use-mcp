@@ -1,23 +1,41 @@
-const fsSync = require("node:fs");
 const fs = require("node:fs/promises");
 const path = require("node:path");
-const { EventEmitter } = require("node:events");
-const { app, BrowserView, BrowserWindow, clipboard, dialog: electronDialog, ipcMain, Menu, nativeImage, Tray } = require("electron");
+const { EventEmitter, once } = require("node:events");
+const {
+  app,
+  BrowserView,
+  BrowserWindow,
+  clipboard,
+  dialog: electronDialog,
+  ipcMain,
+  Menu,
+  nativeImage,
+  session: electronSession,
+  Tray
+} = require("electron");
 const { createBrowserRuntimeScript } = require("./browserRuntime");
+const { commands, confirmCategories } = require("./commands");
+const { contextLostPattern, evaluate, objectGroup } = require("./elements");
+const { releaseInput, sleep } = require("./input");
+const { maxNetworkPostDataLength, NetworkMonitor, stripQuery } = require("./network");
+const { annotationModeScript, captureElementScript, captureRegionScript } = require("./pageScripts");
 const { removeProcessContext, writeProcessContext } = require("./sessionRegistry");
+const { createSessionManagerHtml, createToolbarHtml, toolbarHeight } = require("./windowTemplates");
 
-const toolbarHeight = 48;
 const mobileUserAgent = "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1";
 const tabletUserAgent = "Mozilla/5.0 (iPad; CPU OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1";
 const runtimeWorldId = 1001;
+const runtimeWorldName = "browser-mcp";
+const runtimeScript = createBrowserRuntimeScript(Object.keys(commands));
 const defaultActionTimeoutMs = 8000;
 const defaultNavigationTimeoutMs = 15000;
-const defaultNetworkCaptureTimeoutMs = 5000;
+const worldContextTimeoutMs = 5000;
+const navigationGraceMs = 150;
 const postActionSnapshotDelayMs = 500;
-const maxNetworkRequestItems = 100;
-const maxNetworkHeaderValueLength = 1200;
-const maxNetworkPostDataLength = 6000;
-const maxNetworkBodyLength = 12000;
+const postActionSnapshotTimeoutMs = 5000;
+const stuckScriptProbeMs = 1000;
+const maxImportDialogs = 20;
+const maxConsoleEntries = 200;
 const emulationFramePadding = 10;
 const emulationStageMargin = 24;
 const minEmulationWidth = 280;
@@ -25,485 +43,16 @@ const minEmulationHeight = 360;
 const maxEmulationWidth = 1600;
 const maxEmulationHeight = 2200;
 const pngSignature = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
-const pageDialogRuntimeScript = `
-(() => {
-  if (window.__browserMcpPageDialogsInstalled) {
-    return;
-  }
-
-  window.__browserMcpPageDialogsInstalled = true;
-  const openDialog = (type, message, defaultValue = null) => {
-    if (!window.__browserMcpHost?.openDialog) {
-      throw new Error("Browser MCP host bridge is unavailable.");
-    }
-
-    return window.__browserMcpHost.openDialog({
-      type,
-      message: message == null ? "" : String(message),
-      defaultValue
-    });
-  };
-
-  window.alert = message => {
-    openDialog("alert", message);
-  };
-  window.confirm = message => Boolean(openDialog("confirm", message));
-  window.prompt = (message, defaultValue = "") => {
-    const result = openDialog("prompt", message, defaultValue == null ? "" : String(defaultValue));
-    return result == null ? null : String(result);
-  };
-})();
-`;
-const captureRegionScript = `
-new Promise(resolve => {
-  const overlay = document.createElement("div");
-  const selection = document.createElement("div");
-  let startX = 0;
-  let startY = 0;
-  let active = false;
-
-  overlay.style.cssText = [
-    "position:fixed",
-    "inset:0",
-    "z-index:2147483647",
-    "cursor:crosshair",
-    "background:rgba(0,0,0,0.08)"
-  ].join(";");
-  selection.style.cssText = [
-    "position:fixed",
-    "border:2px solid #2563eb",
-    "background:rgba(37,99,235,0.18)",
-    "display:none",
-    "pointer-events:none"
-  ].join(";");
-  overlay.appendChild(selection);
-  document.documentElement.appendChild(overlay);
-
-  const cleanup = value => {
-    document.removeEventListener("keydown", onKeyDown, true);
-    overlay.removeEventListener("mousedown", onMouseDown, true);
-    overlay.removeEventListener("mousemove", onMouseMove, true);
-    overlay.removeEventListener("mouseup", onMouseUp, true);
-    overlay.remove();
-    resolve(value);
-  };
-  const update = (x, y) => {
-    const left = Math.min(startX, x);
-    const top = Math.min(startY, y);
-    const width = Math.abs(x - startX);
-    const height = Math.abs(y - startY);
-    selection.style.display = "block";
-    selection.style.left = left + "px";
-    selection.style.top = top + "px";
-    selection.style.width = width + "px";
-    selection.style.height = height + "px";
-  };
-  const onMouseDown = event => {
-    event.preventDefault();
-    event.stopPropagation();
-    active = true;
-    startX = event.clientX;
-    startY = event.clientY;
-    update(startX, startY);
-  };
-  const onMouseMove = event => {
-    if (!active) {
-      return;
-    }
-    event.preventDefault();
-    event.stopPropagation();
-    update(event.clientX, event.clientY);
-  };
-  const onMouseUp = event => {
-    if (!active) {
-      return;
-    }
-    event.preventDefault();
-    event.stopPropagation();
-    active = false;
-    const left = Math.min(startX, event.clientX);
-    const top = Math.min(startY, event.clientY);
-    cleanup({
-      x: left,
-      y: top,
-      width: Math.abs(event.clientX - startX),
-      height: Math.abs(event.clientY - startY)
-    });
-  };
-  const onKeyDown = event => {
-    if (event.key === "Escape") {
-      event.preventDefault();
-      cleanup(null);
-    }
-  };
-
-  document.addEventListener("keydown", onKeyDown, true);
-  overlay.addEventListener("mousedown", onMouseDown, true);
-  overlay.addEventListener("mousemove", onMouseMove, true);
-  overlay.addEventListener("mouseup", onMouseUp, true);
-});
-`;
-const captureElementScript = `
-new Promise(resolve => {
-  const highlight = document.createElement("div");
-  let current = null;
-
-  highlight.style.cssText = [
-    "position:fixed",
-    "z-index:2147483647",
-    "border:2px solid #2563eb",
-    "background:rgba(37,99,235,0.14)",
-    "pointer-events:none",
-    "display:none"
-  ].join(";");
-  document.documentElement.appendChild(highlight);
-
-  const cleanup = value => {
-    document.removeEventListener("mousemove", onMouseMove, true);
-    document.removeEventListener("click", onClick, true);
-    document.removeEventListener("keydown", onKeyDown, true);
-    highlight.remove();
-    resolve(value);
-  };
-  const draw = element => {
-    if (!element || element === document.documentElement || element === document.body) {
-      highlight.style.display = "none";
-      current = null;
-      return;
-    }
-
-    current = element;
-    const rect = element.getBoundingClientRect();
-    highlight.style.display = "block";
-    highlight.style.left = rect.left + "px";
-    highlight.style.top = rect.top + "px";
-    highlight.style.width = rect.width + "px";
-    highlight.style.height = rect.height + "px";
-  };
-  const onMouseMove = event => {
-    draw(document.elementFromPoint(event.clientX, event.clientY));
-  };
-  const onClick = event => {
-    event.preventDefault();
-    event.stopPropagation();
-    if (!current) {
-      cleanup(null);
-      return;
-    }
-
-    const rect = current.getBoundingClientRect();
-    cleanup({
-      x: rect.left,
-      y: rect.top,
-      width: rect.width,
-      height: rect.height
-    });
-  };
-  const onKeyDown = event => {
-    if (event.key === "Escape") {
-      event.preventDefault();
-      cleanup(null);
-    }
-  };
-
-  document.addEventListener("mousemove", onMouseMove, true);
-  document.addEventListener("click", onClick, true);
-  document.addEventListener("keydown", onKeyDown, true);
-});
-`;
-const annotationModeScript = `
-(() => {
-  if (window.__browserMcpAnnotations?.activate) {
-    window.__browserMcpAnnotations.activate();
-    return { active: true };
-  }
-
-  const style = document.createElement("style");
-  const overlay = document.createElement("div");
-  const draft = document.createElement("div");
-  const panel = document.createElement("div");
-  const copyButton = document.createElement("button");
-  const doneButton = document.createElement("button");
-  const annotations = [];
-  let nextNumber = 1;
-  let drag = null;
-  let editor = null;
-
-  style.textContent = [
-    ".browser-mcp-annotation-overlay{background:rgba(15,23,42,0.025);cursor:crosshair;font:13px system-ui,sans-serif;inset:0;position:fixed;z-index:2147483647}",
-    ".browser-mcp-annotation-overlay *{box-sizing:border-box}",
-    ".browser-mcp-annotation-rect{background:transparent;border:2px solid #f97316;box-shadow:0 0 0 1px rgba(255,255,255,0.9);position:fixed;pointer-events:none}",
-    ".browser-mcp-annotation-number{align-items:center;background:#f97316;color:#111827;display:flex;font-size:12px;font-weight:700;height:22px;justify-content:center;left:-2px;min-width:22px;padding:0 6px;position:absolute;top:-2px}",
-    ".browser-mcp-annotation-note{background:#fff7ed;border:1px solid #fb923c;border-radius:8px;box-shadow:0 10px 28px rgba(15,23,42,0.2);color:#111827;line-height:1.35;max-width:280px;padding:8px 10px;position:fixed;white-space:pre-wrap;word-break:break-word}",
-    ".browser-mcp-annotation-note-number{color:#9a3412;font-weight:700;margin-right:5px}",
-    ".browser-mcp-annotation-editor{background:#fff;border:1px solid #f97316;border-radius:8px;box-shadow:0 14px 36px rgba(15,23,42,0.24);color:#111827;font:13px system-ui,sans-serif;line-height:1.35;outline:0;padding:8px;position:fixed;resize:none;z-index:2147483647}",
-    ".browser-mcp-annotation-panel{align-items:center;background:rgba(17,24,39,0.92);border:1px solid rgba(255,255,255,0.16);border-radius:999px;bottom:14px;box-shadow:0 12px 32px rgba(15,23,42,0.28);color:#fff;cursor:default;display:flex;gap:8px;left:50%;padding:7px 9px;position:fixed;transform:translateX(-50%)}",
-    ".browser-mcp-annotation-panel button{background:#fff;border:0;border-radius:999px;color:#111827;cursor:default;font:13px system-ui,sans-serif;height:30px;padding:0 12px;transition:background 140ms ease,transform 140ms ease}",
-    ".browser-mcp-annotation-panel button:hover{background:#ffedd5}",
-    ".browser-mcp-annotation-panel button:active{transform:scale(0.98)}",
-    ".browser-mcp-annotation-panel button:disabled{cursor:not-allowed;opacity:0.55}",
-    ".browser-mcp-annotation-panel button.browser-mcp-annotation-exit{background:rgba(255,255,255,0.16);color:#f3f4f6}",
-    ".browser-mcp-annotation-panel button.browser-mcp-annotation-exit:hover{background:rgba(255,255,255,0.24)}",
-    ".browser-mcp-annotation-overlay.browser-mcp-annotations-copying{background:transparent;cursor:default}",
-    ".browser-mcp-annotation-overlay.browser-mcp-annotations-copying .browser-mcp-annotation-panel,.browser-mcp-annotation-overlay.browser-mcp-annotations-copying .browser-mcp-annotation-editor{display:none!important}"
-  ].join("\\n");
-
-  overlay.className = "browser-mcp-annotation-overlay";
-  draft.className = "browser-mcp-annotation-rect";
-  draft.style.display = "none";
-  copyButton.type = "button";
-  copyButton.textContent = "Copy annotations";
-  doneButton.type = "button";
-  doneButton.className = "browser-mcp-annotation-exit";
-  doneButton.textContent = "Exit";
-  panel.className = "browser-mcp-annotation-panel";
-  panel.append(copyButton, doneButton);
-  overlay.append(draft, panel);
-  (document.head || document.documentElement).appendChild(style);
-  document.documentElement.appendChild(overlay);
-
-  const clampValue = (value, min, max) => Math.min(max, Math.max(min, value));
-  const stopEvent = event => {
-    event.preventDefault();
-    event.stopPropagation();
-  };
-  const getPanelReserve = () => window.innerHeight > 180 ? 66 : 8;
-  const normalizeRect = (startX, startY, endX, endY) => ({
-    height: Math.abs(endY - startY),
-    width: Math.abs(endX - startX),
-    x: Math.min(startX, endX),
-    y: Math.min(startY, endY)
-  });
-  const setRectStyle = (element, rect) => {
-    element.style.left = rect.x + "px";
-    element.style.top = rect.y + "px";
-    element.style.width = rect.width + "px";
-    element.style.height = rect.height + "px";
-  };
-  const positionBoxNearRect = (element, rect) => {
-    const margin = 8;
-    const gap = 8;
-    const panelReserve = getPanelReserve();
-    const viewportWidth = Math.max(1, window.innerWidth);
-    const viewportHeight = Math.max(1, window.innerHeight);
-    const boxWidth = Math.min(280, Math.max(120, viewportWidth - (margin * 2)));
-    const boxHeight = Math.min(108, Math.max(52, viewportHeight - panelReserve - (margin * 2)));
-    let x = rect.x + rect.width + gap;
-    let y = rect.y;
-
-    element.style.width = boxWidth + "px";
-    element.style.height = boxHeight + "px";
-    if (x + boxWidth > viewportWidth - margin) {
-      x = rect.x - boxWidth - gap;
-    }
-    if (x < margin) {
-      x = clampValue(rect.x, margin, Math.max(margin, viewportWidth - boxWidth - margin));
-    }
-
-    y = clampValue(y, margin, Math.max(margin, viewportHeight - panelReserve - boxHeight - margin));
-    element.style.left = x + "px";
-    element.style.top = y + "px";
-  };
-  const positionNote = annotation => {
-    if (!annotation.noteElement) {
-      return;
-    }
-
-    annotation.noteElement.style.left = "0";
-    annotation.noteElement.style.top = "0";
-    annotation.noteElement.style.maxWidth = Math.min(280, Math.max(120, window.innerWidth - 16)) + "px";
-    const margin = 8;
-    const gap = 8;
-    const panelReserve = getPanelReserve();
-    const width = annotation.noteElement.offsetWidth;
-    const height = annotation.noteElement.offsetHeight;
-    let x = annotation.x + annotation.width + gap;
-    if (x + width > window.innerWidth - margin) {
-      x = annotation.x - width - gap;
-    }
-    if (x < margin) {
-      x = clampValue(annotation.x, margin, Math.max(margin, window.innerWidth - width - margin));
-    }
-
-    const y = clampValue(annotation.y, margin, Math.max(margin, window.innerHeight - panelReserve - height - margin));
-    annotation.noteElement.style.left = x + "px";
-    annotation.noteElement.style.top = y + "px";
-  };
-  const renderNote = annotation => {
-    if (!annotation.text) {
-      annotation.noteElement?.remove();
-      annotation.noteElement = null;
-      return;
-    }
-
-    if (!annotation.noteElement) {
-      annotation.noteElement = document.createElement("div");
-      annotation.noteElement.className = "browser-mcp-annotation-note";
-      overlay.insertBefore(annotation.noteElement, panel);
-    }
-
-    annotation.noteElement.textContent = "";
-    const number = document.createElement("span");
-    number.className = "browser-mcp-annotation-note-number";
-    number.textContent = annotation.number + ".";
-    annotation.noteElement.append(number, document.createTextNode(" " + annotation.text));
-    positionNote(annotation);
-  };
-  const commitEditor = () => {
-    if (!editor) {
-      return;
-    }
-
-    const current = editor;
-    editor = null;
-    current.annotation.text = current.textarea.value.trim();
-    current.textarea.remove();
-    renderNote(current.annotation);
-  };
-  const openEditor = annotation => {
-    commitEditor();
-    const textarea = document.createElement("textarea");
-    textarea.className = "browser-mcp-annotation-editor";
-    textarea.placeholder = "Annotation";
-    textarea.spellcheck = true;
-    textarea.value = annotation.text;
-    editor = { annotation, textarea };
-    overlay.appendChild(textarea);
-    positionBoxNearRect(textarea, annotation);
-    textarea.focus();
-    textarea.addEventListener("keydown", event => {
-      if (event.key === "Enter" && !event.shiftKey) {
-        stopEvent(event);
-        commitEditor();
-      } else if (event.key === "Escape") {
-        stopEvent(event);
-        commitEditor();
-        window.__browserMcpAnnotations.close();
-      }
-    }, true);
-    textarea.addEventListener("blur", commitEditor);
-  };
-  const activate = () => {
-    overlay.style.display = "block";
-  };
-  const close = () => {
-    commitEditor();
-    document.removeEventListener("keydown", onKeyDown, true);
-    window.removeEventListener("resize", onResize);
-    window.removeEventListener("mouseup", onMouseUp, true);
-    overlay.removeEventListener("mousedown", onMouseDown, true);
-    overlay.removeEventListener("mousemove", onMouseMove, true);
-    style.remove();
-    overlay.remove();
-    delete window.__browserMcpAnnotations;
-  };
-
-  function onKeyDown(event) {
-    if (event.key === "Escape") {
-      stopEvent(event);
-      close();
-    } else if (event.key.toLowerCase() === "c" && event.ctrlKey && !event.altKey && !event.metaKey && !event.shiftKey) {
-      stopEvent(event);
-      copyButton.click();
-    }
-  }
-  function onResize() {
-    if (editor) {
-      positionBoxNearRect(editor.textarea, editor.annotation);
-    }
-    for (const annotation of annotations) {
-      positionNote(annotation);
-    }
-  }
-  function onMouseDown(event) {
-    if (event.button !== 0 || event.target.closest(".browser-mcp-annotation-panel,.browser-mcp-annotation-editor")) {
-      return;
-    }
-
-    stopEvent(event);
-    commitEditor();
-    drag = { startX: event.clientX, startY: event.clientY };
-    setRectStyle(draft, normalizeRect(drag.startX, drag.startY, drag.startX, drag.startY));
-    draft.style.display = "block";
-  }
-  function onMouseMove(event) {
-    if (!drag) {
-      return;
-    }
-
-    stopEvent(event);
-    setRectStyle(draft, normalizeRect(drag.startX, drag.startY, event.clientX, event.clientY));
-  }
-  function onMouseUp(event) {
-    if (!drag) {
-      return;
-    }
-
-    stopEvent(event);
-    const rect = normalizeRect(drag.startX, drag.startY, event.clientX, event.clientY);
-    drag = null;
-    draft.style.display = "none";
-    if (rect.width < 4 || rect.height < 4) {
-      return;
-    }
-
-    const rectElement = document.createElement("div");
-    const number = document.createElement("div");
-    const annotation = {
-      height: rect.height,
-      noteElement: null,
-      number: nextNumber++,
-      rectElement,
-      text: "",
-      width: rect.width,
-      x: rect.x,
-      y: rect.y
-    };
-
-    rectElement.className = "browser-mcp-annotation-rect";
-    number.className = "browser-mcp-annotation-number";
-    number.textContent = annotation.number;
-    rectElement.appendChild(number);
-    setRectStyle(rectElement, annotation);
-    overlay.insertBefore(rectElement, panel);
-    annotations.push(annotation);
-    openEditor(annotation);
-  }
-
-  window.__browserMcpAnnotations = { activate, close };
-  document.addEventListener("keydown", onKeyDown, true);
-  window.addEventListener("resize", onResize);
-  window.addEventListener("mouseup", onMouseUp, true);
-  overlay.addEventListener("mousedown", onMouseDown, true);
-  overlay.addEventListener("mousemove", onMouseMove, true);
-  panel.addEventListener("mousedown", stopEvent, true);
-  panel.addEventListener("mousemove", event => event.stopPropagation(), true);
-  copyButton.addEventListener("click", async event => {
-    stopEvent(event);
-    commitEditor();
-    copyButton.disabled = true;
-    overlay.classList.add("browser-mcp-annotations-copying");
-    await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
-    try {
-      await window.__browserMcpHost.copyAnnotations();
-    } catch (error) {
-      console.error(error);
-    } finally {
-      overlay.classList.remove("browser-mcp-annotations-copying");
-      copyButton.disabled = false;
-      close();
-    }
-  });
-  doneButton.addEventListener("click", event => {
-    stopEvent(event);
-    close();
-  });
-  return { active: true };
-})();
-`;
-
 class BrowserSessionManager {
-  constructor({ dataDir, startUrl }) {
+  constructor({ confirmActions = [], dataDir, startUrl }) {
+    const unknown = confirmActions.filter(name => !Object.hasOwn(commands, name) && !Object.hasOwn(confirmCategories, name));
+    if (unknown.length) {
+      throw new Error(`Unknown --confirm-actions entry: ${unknown.join(", ")}. Use helper names or the categories ${Object.keys(confirmCategories).join(", ")}.`);
+    }
+
+    this.confirmActions = new Set(confirmActions
+      .flatMap(name => confirmCategories[name] || [name])
+      .filter(name => name !== "confirm" && name !== "deny"));
     this.dataDir = dataDir;
     this.nextId = 1;
     this.registryTimer = setInterval(() => this.publishContext(), 5000);
@@ -511,6 +60,32 @@ class BrowserSessionManager {
     this.startUrl = startUrl;
     this.tray = null;
     this.registerIpcHandlers();
+    electronSession.defaultSession.on("will-download", (_event, item, contents) => {
+      const session = [...this.sessions.values()].find(candidate => candidate.view?.webContents === contents);
+      if (!session || (!session.downloadPath && session.runningActions === 0)) {
+        return;
+      }
+
+      session.finishedDownload = null;
+
+      const file = session.downloadPath || path.join(app.getPath("temp"), "browser-mcp-downloads", `${Date.now()}-${item.getFilename()}`);
+      item.setSavePath(file);
+      item.on("updated", (_updated, state) => {
+        if (state === "interrupted") {
+          item.cancel();
+        }
+      });
+      item.once("done", (_done, state) => {
+        session.finishedDownload = {
+          bytes: item.getReceivedBytes(),
+          filename: item.getFilename(),
+          path: file,
+          state,
+          url: item.getURL()
+        };
+        session.emit("download", session.finishedDownload);
+      });
+    });
     try {
       const icon = nativeImage.createFromBuffer(Buffer.from("iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAYAAAAf8/9hAAAAAXNSR0IArs4c6QAAAARnQU1BAACxjwv8YQUAAAAJcEhZcwAADsMAAA7DAcdvqGQAAABfSURBVDhPzYzJDcAgEMRoJpVRPkUkygMkvDNcLyzNa9dO6UqeXF43/gYoqNFp8HE0ukvyj43wWa1yFKDcBfhcBco2wAgFJQ8DjCh5GmCEtxBwETe6DT6q0QlQ2JJ3+QCmdIVm32bnqgAAAABJRU5ErkJggg==", "base64"));
       if (process.platform === "darwin") {
@@ -572,12 +147,15 @@ class BrowserSessionManager {
 
     if (action === "start" || (!action && this.sessions.size === 0)) {
       const session = await this.createSession(typeof args.start_url === "string" ? args.start_url : this.startUrl);
-      return {
+
+      // The page writes the title and the dialog text, and it may show a password typed in another session.
+      return JSON.parse(session.network.stringify({
         action: "started",
         process_id: process.pid,
         session_id: session.id,
-        title: session.title
-      };
+        title: session.title,
+        ...(session.pendingDialog ? { pendingDialog: session.getPendingDialogSnapshot() } : {})
+      }));
     }
 
     if (action === "import") {
@@ -588,19 +166,27 @@ class BrowserSessionManager {
 
       const session = await this.createSession("about:blank");
       try {
-        const imported = await session.importSessionData(payload);
+        // The caller only learns the session ID when this call returns, so it cannot answer a dialog the import
+        // waits for.
+        const blocked = new Promise((_resolve, reject) => session.once(
+          "import-blocked",
+          () => reject(new Error("The page kept opening JavaScript dialogs while it loaded, so the session was not imported."))
+        ));
+        const imported = await Promise.race([session.importSessionData(payload), blocked]);
         await this.publishContext();
         this.updateTrayMenu();
-        return {
+        return JSON.parse(session.network.stringify({
           action: "imported",
           process_id: process.pid,
           session_id: session.id,
           title: session.title,
           ...imported
-        };
+        }));
       } catch (error) {
         session.close();
         throw error;
+      } finally {
+        session.removeAllListeners("import-blocked");
       }
     }
 
@@ -625,7 +211,11 @@ class BrowserSessionManager {
       throw new Error("Argument code is required.");
     }
 
-    return await this.getSessionFromArguments(args).runActions(args.code, args.timeout_ms);
+    try {
+      return await this.getSessionFromArguments(args).runActions(args.code, args.timeout_ms);
+    } finally {
+      await this.publishContext();
+    }
   }
 
   terminateSession(args) {
@@ -697,17 +287,45 @@ class BrowserSessionManager {
   }
 
   registerIpcHandlers() {
-    ipcMain.handle("browser-mcp:screenshot", async (_event, sessionId) => this.getSession(sessionId).captureScreenshot());
+    ipcMain.handle("browser-mcp:command", (_event, sessionId, name, args) => {
+      const session = this.getSession(sessionId);
+      if (!Object.hasOwn(commands, name)) {
+        throw new Error(`Unknown browser command: ${name}`);
+      }
+
+      if (name === "confirm" && session.blockedAction) {
+        throw new Error("browser.confirm must run in a later browser_run_actions call than the one that was held.");
+      }
+
+      // These helpers perform the action of other helpers, so they are held when one of those is.
+      const implied = {
+        auth: () => args[0] === "login" ? ["navigate", "fill", "click"] : [],
+        download: () => ["click"],
+        find: () => [args[args[0] === "nth" ? 3 : 2] ?? "click"],
+        mouse: () => ["down", "up"].includes(args[0]) ? ["click"] : [],
+        read: () => typeof args[0] === "string" ? ["navigate"] : [],
+        state: () => args[0] === "load" ? ["navigate"] : [],
+        upload: () => ["click"],
+        wait: () => args.some(item => item?.download) ? ["download"] : []
+      }[name]?.() ?? [];
+
+      if ([name, ...implied].some(item => this.confirmActions.has(item))) {
+        session.pendingConfirmation = { id: `confirm-${++session.confirmationCounter}`, name, args };
+        session.blockedAction = {
+          confirmationRequired: true,
+          confirmationId: session.pendingConfirmation.id,
+          action: name,
+          message: `browser.${name} needs confirmation and was not executed. Run browser.confirm("${session.pendingConfirmation.id}") to execute it or browser.deny("${session.pendingConfirmation.id}") to discard it.`
+        };
+        throw new Error(session.blockedAction.message);
+      }
+
+      session.lastCommand = Promise.resolve().then(() => commands[name](session, ...args));
+      return session.lastCommand;
+    });
     ipcMain.handle("browser-mcp:copy-annotations", async (_event, sessionId) => this.getSession(sessionId).copyScreenshot("annotations"));
     ipcMain.handle("browser-mcp:export-session", async (_event, sessionId) => this.getSession(sessionId).exportSessionData());
     ipcMain.handle("browser-mcp:import-session", async (_event, sessionId, value) => this.getSession(sessionId).importSessionData(value));
-    ipcMain.handle("browser-mcp:network-logs", async (_event, sessionId, options) => this.getSession(sessionId).getNetworkLogs(options));
-    ipcMain.handle("browser-mcp:inspect-network-request", async (_event, sessionId, id) => this.getSession(sessionId).inspectNetworkRequest(id));
-    ipcMain.handle("browser-mcp:set-dialog", async (_event, sessionId, value) => this.getSession(sessionId).setDialog(value));
-    ipcMain.handle("browser-mcp:dismiss-dialog", async (_event, sessionId) => this.getSession(sessionId).dismissDialog());
-    ipcMain.handle("browser-mcp:set-emulation-mode", async (_event, sessionId, mode) => this.getSession(sessionId).setEmulation(mode));
-    ipcMain.handle("browser-mcp:set-viewport", async (_event, sessionId, width, height) => this.getSession(sessionId).setViewport(width, height));
-    ipcMain.handle("browser-mcp:set-color-scheme-mode", async (_event, sessionId, scheme) => this.getSession(sessionId).setColorScheme(scheme));
     ipcMain.on("browser-mcp:open-dialog", (event, sessionId, dialog) => {
       const type = dialog?.type || "alert";
       const runtimeEvent = {
@@ -720,14 +338,21 @@ class BrowserSessionManager {
           event.returnValue = type === "confirm" ? Boolean(accepted) : undefined;
         }
       };
-      this.getSession(sessionId).openRuntimeDialog(dialog, runtimeEvent);
+
+      // A page can ask for a dialog right after its session was closed, and it stays blocked until it gets an answer.
+      const session = this.sessions.get(Number(sessionId));
+      if (session) {
+        session.openRuntimeDialog(dialog, runtimeEvent);
+      } else {
+        runtimeEvent.respond(false);
+      }
     });
 
     ipcMain.on("browser-mcp:navigate", (_event, sessionId, url) => {
       this.getSession(sessionId).navigate(url).catch(error => process.stderr.write(`${error.stack || error.message || error}\n`));
     });
-    ipcMain.on("browser-mcp:back", (_event, sessionId) => this.getSession(sessionId).goBack());
-    ipcMain.on("browser-mcp:forward", (_event, sessionId) => this.getSession(sessionId).goForward());
+    ipcMain.on("browser-mcp:back", (_event, sessionId) => this.getSession(sessionId).goToOffset(-1));
+    ipcMain.on("browser-mcp:forward", (_event, sessionId) => this.getSession(sessionId).goToOffset(1));
     ipcMain.on("browser-mcp:reload", (_event, sessionId) => this.getSession(sessionId).reload());
     ipcMain.on("browser-mcp:start-annotation-mode", (_event, sessionId) => {
       const session = this.getSession(sessionId);
@@ -831,29 +456,46 @@ class BrowserSessionManager {
 class BrowserSession extends EventEmitter {
   constructor(manager, id, startUrl) {
     super();
+    this.activeFrame = null;
+    this.authorization = null;
+    this.blockedAction = null;
+    this.buttons = 0;
+    this.captureError = null;
     this.closed = false;
     this.colorScheme = "default";
+    this.confirmationCounter = 0;
+    this.consoleEntries = [];
+    this.deadline = 0;
     this.defaultUserAgent = null;
+    this.documentSince = 0;
+    this.downloadPath = null;
     this.emulationFrame = null;
     this.emulationMode = "none";
     this.emulationScale = 1;
     this.emulationSize = { width: 390, height: 844 };
+    this.extraHeaders = {};
+    this.finishedDownload = null;
     this.id = id;
+    this.lastCommand = null;
+    this.loading = null;
+    this.mainFrameId = null;
     this.manager = manager;
-    this.networkCaptureError = null;
-    this.networkCounter = 0;
-    this.networkRequestIdsByCdpId = new Map();
-    this.networkRequests = new Map();
-    this.networkRequestOrder = [];
-    this.onDebuggerDetach = null;
-    this.onDebuggerMessage = null;
+    this.modifiers = 0;
+    this.mouse = { x: 0, y: 0 };
+    this.network = new NetworkMonitor(this);
+    this.pendingConfirmation = null;
     this.pendingDialog = null;
+    this.reducedMotion = false;
+    this.refByNode = new Map();
+    this.refCounter = 0;
+    this.refs = new Map();
     this.runningActions = 0;
     this.ready = false;
     this.startUrl = startUrl;
     this.title = "Document";
     this.view = null;
     this.window = null;
+    this.worlds = new Map();
   }
 
   async open() {
@@ -876,6 +518,7 @@ class BrowserSession extends EventEmitter {
         additionalArguments: [`--browser-mcp-session-id=${this.id}`],
         contextIsolation: true,
         nodeIntegration: false,
+        nodeIntegrationInSubFrames: true,
         preload: path.join(__dirname, "preload.js"),
         sandbox: false,
         webSecurity: false
@@ -893,18 +536,35 @@ class BrowserSession extends EventEmitter {
     this.window.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(createToolbarHtml(this.id, this.startUrl))}`);
 
     this.configureWebContents();
-    await this.ensureNetworkCapture().catch(error => {
-      this.networkCaptureError = error.message || String(error);
+
+    const devTools = this.view.webContents.debugger;
+    devTools.attach("1.3");
+    devTools.on("message", (_event, method, params) => this.handleDebuggerMessage(method, params));
+    devTools.on("detach", (_event, reason) => {
+      this.captureError = `Debugger detached (${reason}); browser commands are unavailable in this session.`;
+      this.network.interception = null;
     });
+    // Input sent to a window that is hidden or in the background is throttled or dropped without these two settings.
+    this.view.webContents.setBackgroundThrottling(false);
+
+    await Promise.all([
+      this.send("Page.enable"),
+      this.send("Runtime.enable"),
+      this.send("Log.enable"),
+      this.send("Network.enable", { maxPostDataSize: maxNetworkPostDataLength }),
+      this.send("Emulation.setFocusEmulationEnabled", { enabled: true }),
+      this.view.webContents.loadURL("about:blank")
+    ]);
     await this.loadUrlWithTimeout(this.startUrl);
+
     const contents = this.view?.webContents;
     if (!contents || contents.isDestroyed()) {
       throw new Error("Browser session was closed before it became ready.");
     }
+    contents.navigationHistory.clear();
     this.ready = true;
     this.title = contents.getTitle() || "Document";
     this.updateWindowState();
-    await this.injectRuntime();
   }
 
   configureWebContents() {
@@ -913,7 +573,6 @@ class BrowserSession extends EventEmitter {
       this.manager.createSession(url).catch(error => process.stderr.write(`${error.stack || error.message || error}\n`));
       return { action: "deny" };
     });
-    contents.on("dom-ready", () => this.injectRuntime().catch(() => { }));
     contents.on("did-start-loading", () => {
       this.ready = false;
       this.updateWindowState();
@@ -928,16 +587,128 @@ class BrowserSession extends EventEmitter {
       this.title = contents.getTitle() || "Document";
       this.updateWindowState();
       this.emit("ready");
-      this.injectRuntime().catch(() => { });
     });
     contents.on("did-navigate", () => this.updateWindowState());
     contents.on("did-navigate-in-page", () => this.updateWindowState());
+    // Without this a beforeunload handler silently cancels the navigation, since the host shows no leave-page dialog.
+    contents.on("will-prevent-unload", event => event.preventDefault());
+    // A page that closes itself with window.close() destroys the view, so the session ends with it. Closing the
+    // window from inside this event freezes the host, so it waits for the next tick.
+    contents.once("destroyed", () => setImmediate(() => this.close()));
     contents.on("page-title-updated", (_event, title) => {
       this.title = title || "Document";
       this.updateWindowState();
     });
     contents.on("page-favicon-updated", (_event, favicons) => this.updateFavicon(favicons));
-    contents.on("javascript-dialog-opening", (event, details) => this.handleDialog(event, details));
+  }
+
+  send(method, params = {}) {
+    const contents = this.view?.webContents;
+    if (this.captureError) {
+      return Promise.reject(new Error(this.captureError));
+    }
+
+    return contents && !contents.isDestroyed()
+      ? contents.debugger.sendCommand(method, params)
+      : Promise.reject(new Error("Browser session is closed."));
+  }
+
+  async worldContext() {
+    const signal = AbortSignal.timeout(worldContextTimeoutMs);
+    while (!this.worlds.has(this.mainFrameId)) {
+      await once(this, "world", { signal }).catch(() => {
+        throw new Error("The page is not ready to run browser commands. Wait for it to finish loading and try again.");
+      });
+    }
+
+    return this.worlds.get(this.mainFrameId);
+  }
+
+  handleDebuggerMessage(method, params) {
+    this.network.handleEvent(method, params);
+    this.emit(method, params);
+
+    // Iframes get a same-named isolated world too, so the worlds are kept per frame and only the main frame's is used.
+    if (method === "Runtime.executionContextCreated" && params.context.name === runtimeWorldName) {
+      this.worlds.set(params.context.auxData?.frameId, { id: params.context.id, uniqueId: params.context.uniqueId });
+      this.emit("world");
+      return;
+    }
+
+    if (method === "Runtime.executionContextsCleared") {
+      this.worlds.clear();
+      return;
+    }
+
+    if (method === "Runtime.executionContextDestroyed") {
+      for (const [frameId, world] of this.worlds) {
+        if (world.uniqueId === params.executionContextUniqueId) {
+          this.worlds.delete(frameId);
+        }
+      }
+      return;
+    }
+
+    if (method === "Page.frameNavigated" && !params.frame.parentId) {
+      this.mainFrameId = params.frame.id;
+      this.activeFrame = null;
+      this.documentSince = Date.now();
+      this.refByNode.clear();
+      this.refs.clear();
+      this.emit("world");
+      return;
+    }
+
+    if (method === "Runtime.consoleAPICalled") {
+      this.recordConsole({
+        level: toConsoleLevel(params.type),
+        type: "console",
+        text: params.args.map(formatRemoteValue).join(" ")
+      });
+      return;
+    }
+
+    if (method === "Runtime.exceptionThrown") {
+      const { columnNumber, exception, lineNumber, text, url } = params.exceptionDetails;
+      this.recordConsole({
+        level: "error",
+        type: "exception",
+        text: exception ? `${text} ${formatRemoteValue(exception).split("\n")[0]}` : text,
+        source: url || null,
+        line: lineNumber + 1,
+        column: columnNumber + 1,
+        stack: exception?.subtype === "error" ? exception.description : null
+      });
+      return;
+    }
+
+    if (method === "Log.entryAdded") {
+      this.recordConsole({
+        level: toConsoleLevel(params.entry.level),
+        type: "browser",
+        text: params.entry.text,
+        source: params.entry.url || null,
+        line: params.entry.lineNumber ?? null
+      });
+    }
+  }
+
+  recordConsole(entry) {
+    this.consoleEntries.push({
+      timestamp: new Date().toISOString(),
+      url: this.view?.webContents.getURL() || null,
+      ...entry
+    });
+
+    // Uncaught exceptions outlive a noisy console: the oldest entry that is not an exception is dropped first. Once
+    // they fill more than half of the buffer, the oldest entry of any kind is dropped instead, so a page that keeps
+    // throwing does not hide the rest of its console.
+    if (this.consoleEntries.length > maxConsoleEntries) {
+      const exceptions = this.consoleEntries.filter(item => item.type === "exception").length;
+      const oldest = exceptions > maxConsoleEntries / 2 ? 0 : this.consoleEntries.findIndex(item => item.type !== "exception");
+
+      this.consoleEntries.splice(oldest, 1);
+    }
   }
 
   resizeView() {
@@ -973,7 +744,8 @@ class BrowserSession extends EventEmitter {
       return;
     }
 
-    if (!contents.isLoading()) {
+    // A dialog opened by a page that is still loading holds the load until it is answered, so the wait ends with it.
+    if (!contents.isLoading() || this.pendingDialog) {
       this.ready = true;
       return;
     }
@@ -981,19 +753,22 @@ class BrowserSession extends EventEmitter {
     await new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
         this.off("ready", onReady);
+        this.off("dialog", onReady);
         contents.off("did-stop-loading", onReady);
         contents.off("did-fail-load", onReady);
-        reject(new Error("Browser session did not become ready within 15 seconds."));
+        reject(new Error(`Browser session did not become ready within ${timeoutMs / 1000} seconds.`));
       }, timeoutMs);
       const onReady = () => {
         clearTimeout(timer);
         this.ready = true;
         this.off("ready", onReady);
+        this.off("dialog", onReady);
         contents.off("did-stop-loading", onReady);
         contents.off("did-fail-load", onReady);
         resolve();
       };
       this.once("ready", onReady);
+      this.once("dialog", onReady);
       contents.once("did-stop-loading", onReady);
       contents.once("did-fail-load", onReady);
     });
@@ -1005,7 +780,8 @@ class BrowserSession extends EventEmitter {
       throw new Error("Browser session is closed.");
     }
 
-    await new Promise((resolve, reject) => {
+    this.pendingDialog?.dismiss();
+    await this.trackLoading(new Promise((resolve, reject) => {
       let settled = false;
       const finish = (callback, value) => {
         if (settled) {
@@ -1015,9 +791,12 @@ class BrowserSession extends EventEmitter {
         settled = true;
         clearTimeout(timer);
         this.off("closed", onClosed);
+        this.off("dialog", onDialog);
         callback(value);
       };
       const onClosed = () => finish(reject, new Error("Browser session was closed before navigation finished."));
+      // The load only finishes after the dialog is answered, which takes another tool call.
+      const onDialog = () => finish(resolve);
       const timer = setTimeout(() => {
         if (!contents.isDestroyed() && contents.isLoading()) {
           contents.stop();
@@ -1026,6 +805,7 @@ class BrowserSession extends EventEmitter {
       }, timeoutMs);
 
       this.once("closed", onClosed);
+      this.once("dialog", onDialog);
       contents.loadURL(url).then(
         () => finish(resolve),
         error => {
@@ -1037,102 +817,122 @@ class BrowserSession extends EventEmitter {
           finish(reject, error);
         }
       );
-    });
+    }));
   }
 
-  async injectRuntime() {
-    if (!this.view || this.view.webContents.isDestroyed()) {
-      return;
+  async trackLoading(loading) {
+    this.loading = loading;
+    try {
+      return await loading;
+    } finally {
+      this.loading = null;
     }
-
-    await this.view.webContents.executeJavaScript(pageDialogRuntimeScript, true);
-    await this.executeRuntimeScript(createBrowserRuntimeScript(JSON.stringify(this.getPendingDialogSnapshot())));
   }
 
   async runActions(code, timeoutMs = defaultActionTimeoutMs) {
     await this.waitUntilReady();
     this.runningActions++;
+    this.blockedAction = null;
+    this.deadline = Date.now() + normalizeTimeoutMs(timeoutMs);
     this.updateWindowState();
 
+    // Every result leaves through here, so a password typed by browser.auth("login") is redacted whatever returns it.
+    const format = value => formatToolContent(value, this.network);
+
     try {
-      const returnsSnapshotOnly = /^\s*return\s+(?:await\s+)?browser\.snapshot\(\)\s*;?\s*$/.test(code);
+      const returnsSnapshotOnly = /^\s*return\s+(?:await\s+)?browser\.snapshot\([^)]*\)\s*;?\s*$/.test(code);
       if (this.pendingDialog) {
-        return formatToolContent(await this.withPostActionSnapshot(this.handlePendingDialogCommand(code)));
+        return format(await this.withPostActionSnapshot(this.handlePendingDialogCommand(code)));
       }
 
-      const script = `
-${createBrowserRuntimeScript(JSON.stringify(this.getPendingDialogSnapshot()))}
-window.__browserMcpRun(${JSON.stringify(code)});
-`;
-
-      const result = await this.executeScriptUntilDialog(script, normalizeTimeoutMs(timeoutMs));
+      const result = await this.executeScriptUntilDialog(code, normalizeTimeoutMs(timeoutMs));
       if (result?.type === "__browserMcpRuntimeDialog") {
-        return formatToolContent(await this.withPostActionSnapshot(this.openRuntimeDialog(result.dialog)));
-      }
-      if (result?.type === "__browserMcpRuntimeNavigation") {
-        return formatToolContent(await this.withPostActionSnapshot(await this.completeRuntimeNavigation(result)));
+        return format(await this.withPostActionSnapshot(this.openRuntimeDialog(result.dialog)));
       }
       if (result?.timedOut && !result.pendingDialog) {
-        await this.recoverTimedOutAction();
-        return formatToolContent(await this.withPostActionSnapshot({
+        const recovery = await this.recoverTimedOutAction();
+        return format(await this.withPostActionSnapshot({
           ...result,
           recovered: true,
-          message: `${result.message} The page was reloaded to stop the timed-out script.`
+          message: `${result.message} ${recovery}`
         }));
       }
 
       if (returnsSnapshotOnly) {
-        return formatToolContent({ result });
+        return format({ result });
       }
 
-      return formatToolContent(await this.withPostActionSnapshot(result));
+      return format(await this.withPostActionSnapshot(result));
     } catch (error) {
+      if (error.message === this.blockedAction?.message) {
+        return format(await this.withPostActionSnapshot(this.blockedAction));
+      }
+
       if (this.pendingDialog) {
-        return formatToolContent(await this.withPostActionSnapshot({
+        return format(await this.withPostActionSnapshot({
           ok: false,
           pendingDialog: this.getPendingDialogSnapshot(),
           message: "A JavaScript dialog is pending. Resolve it with browser.setDialog(value) or browser.dismissDialog()."
         }));
       }
 
+      // The debugger reports a page that closed itself before the view is marked as destroyed.
+      if (this.closed || !this.view || this.view.webContents.isDestroyed() || error.message === "target closed while handling command") {
+        throw new Error("The browser session was closed while the action was running.");
+      }
+
+      error.message = this.network.redact(error.message);
       throw error;
     } finally {
-      this.runningActions--;
+      if (--this.runningActions === 0 && !this.pendingDialog) {
+        this.send("Runtime.releaseObjectGroup", { objectGroup }).catch(() => { });
+      }
       this.updateWindowState();
     }
   }
 
   async withPostActionSnapshot(result) {
-    if (result?.pendingDialog) {
-      return {
-        result,
-        postActionSnapshot: {
-          ok: false,
-          message: "Post-action snapshot skipped while a JavaScript dialog is pending."
-        }
-      };
-    }
+    const postActionSnapshot = await this.capturePostActionSnapshot();
+    const lateDialog = result?.pendingDialog ? null : this.getPendingDialogSnapshot();
 
     return {
       result,
-      postActionSnapshot: await this.capturePostActionSnapshot()
+      ...(lateDialog ? { pendingDialog: lateDialog } : {}),
+      postActionSnapshot
     };
   }
 
   async capturePostActionSnapshot() {
-    await new Promise(resolve => setTimeout(resolve, postActionSnapshotDelayMs));
+    const skipped = { ok: false, message: "Post-action snapshot skipped while a JavaScript dialog is pending." };
+    if (!this.pendingDialog) {
+      await sleep(postActionSnapshotDelayMs);
+    }
+
+    if (this.pendingDialog) {
+      return skipped;
+    }
+
+    // A dialog opened after the script returned, for example by a timer, blocks the page and the snapshot with it.
+    // So does a page that goes back into a synchronous loop after the reload that recovered it.
+    const waiting = new AbortController();
+    const snapshot = this.waitUntilReady(postActionSnapshotTimeoutMs).then(() => commands.snapshot(this));
+    snapshot.catch(() => { });
+
     try {
-      await this.waitUntilReady(5000);
-      await this.injectRuntime();
-      return await this.executeRuntimeScript(`
-${createBrowserRuntimeScript(JSON.stringify(this.getPendingDialogSnapshot()))}
-window.__browserMcp.snapshot();
-`);
+      return await Promise.race([
+        snapshot,
+        once(this, "dialog", { signal: waiting.signal }).then(() => skipped, () => skipped),
+        sleep(postActionSnapshotTimeoutMs).then(() => {
+          throw new Error(`the page did not respond within ${postActionSnapshotTimeoutMs} milliseconds.`);
+        })
+      ]);
     } catch (error) {
       return {
         ok: false,
         message: `Post-action snapshot failed: ${error.message || String(error)}`
       };
+    } finally {
+      waiting.abort();
     }
   }
 
@@ -1153,23 +953,6 @@ window.__browserMcp.snapshot();
     };
   }
 
-  handleDialog(event, details) {
-    event.preventDefault();
-
-    if (this.pendingDialog) {
-      this.pendingDialog.dismiss();
-    }
-
-    const pending = new PendingDialog(details, event, () => {
-      if (this.pendingDialog === pending) {
-        this.pendingDialog = null;
-      }
-    });
-    this.pendingDialog = pending;
-    this.updateWindowState();
-    this.emit("dialog");
-  }
-
   openRuntimeDialog(dialog, event = null) {
     if (this.pendingDialog) {
       this.pendingDialog.dismiss();
@@ -1188,18 +971,22 @@ window.__browserMcp.snapshot();
     };
   }
 
-  async completeRuntimeNavigation(navigation) {
-    const loaded = await this.navigate(navigation.url);
-    const result = navigation.result;
-    if (result && typeof result === "object" && result.ok === true && result.url === navigation.url) {
-      return loaded;
-    }
+  async executeScriptUntilDialog(code, timeoutMs) {
+    this.lastCommand = null;
+    const execution = this.worldContext()
+      .then(world => evaluate(this, `${runtimeScript}\nwindow.__browserMcpRun(async browser => {\n${code}\n});`, { uniqueContextId: world.uniqueId, userGesture: true }))
+      .catch(error => {
+        if (!contextLostPattern.test(error.message)) {
+          throw error;
+        }
 
-    return result ?? loaded;
-  }
+        const navigated = {
+          navigated: true,
+          message: "The page loaded another document, so the script stopped before returning. Continue in a follow-up tool call."
+        };
 
-  async executeScriptUntilDialog(script, timeoutMs) {
-    const execution = this.executeRuntimeScript(script);
+        return this.lastCommand ? this.lastCommand.catch(() => navigated) : navigated;
+      });
     execution.catch(() => { });
 
     let timeoutTimer = null;
@@ -1230,12 +1017,36 @@ window.__browserMcp.snapshot();
     } finally {
       clearTimeout(timeoutTimer);
       removeDialogListener?.();
+
+      // Keys and buttons left down by one script would change every later click and keystroke in the session.
+      if (!this.pendingDialog) {
+        releaseInput(this).catch(() => { });
+      }
     }
   }
 
   async recoverTimedOutAction() {
     if (!this.view || this.view.webContents.isDestroyed()) {
-      return;
+      return "The browser session is closed.";
+    }
+
+    // A helper that is still loading a document is not a stuck script. Reloading would drop that navigation and
+    // bring the previous page back, so the load is left to finish within its own timeout.
+    if (this.loading) {
+      await this.loading.catch(() => { });
+      return "The navigation it started was left to finish.";
+    }
+
+    // A page stuck in synchronous script never handles the reload, so that script is terminated first. A page that
+    // still answers, or whose process crashed, is only reloaded.
+    const crashed = this.view.webContents.isCrashed();
+    const stuck = !crashed && await Promise.race([
+      this.send("Runtime.evaluate", { expression: "0" }).then(() => false, () => false),
+      sleep(stuckScriptProbeMs).then(() => true)
+    ]);
+
+    if (stuck) {
+      await Promise.race([this.send("Runtime.terminateExecution").catch(() => { }), sleep(stuckScriptProbeMs)]);
     }
 
     this.ready = false;
@@ -1249,8 +1060,9 @@ window.__browserMcp.snapshot();
     this.view.webContents.reloadIgnoringCache();
     await loaded;
     this.ready = true;
-    await this.injectRuntime();
     this.updateWindowState();
+
+    return crashed ? "The page process had crashed, so the page was reloaded." : "The page was reloaded to stop the timed-out script.";
   }
 
   executeRuntimeScript(script) {
@@ -1260,303 +1072,6 @@ window.__browserMcp.snapshot();
     }
 
     return contents.executeJavaScript(script, true);
-  }
-
-  async ensureNetworkCapture() {
-    const contents = this.view?.webContents;
-    if (this.closed || !contents || contents.isDestroyed()) {
-      throw new Error("Network capture failed: browser session is not available.");
-    }
-
-    await this.ensureDebugger();
-    if (this.closed || contents.isDestroyed()) {
-      throw new Error("Network capture failed: browser session is not available.");
-    }
-
-    const devTools = contents.debugger;
-    if (!this.onDebuggerMessage) {
-      this.onDebuggerMessage = (_event, method, params) => this.handleNetworkEvent(method, params);
-      devTools.on("message", this.onDebuggerMessage);
-    }
-    if (!this.onDebuggerDetach) {
-      this.onDebuggerDetach = () => {
-        if (this.onDebuggerMessage) {
-          devTools.off("message", this.onDebuggerMessage);
-        }
-        this.networkCaptureError = "Debugger detached; network capture is paused until the next navigation or networkLogs() call.";
-        this.onDebuggerMessage = null;
-      };
-      devTools.on("detach", this.onDebuggerDetach);
-    }
-
-    await new Promise((resolve, reject) => {
-      let settled = false;
-      const finish = (callback, value) => {
-        if (settled) {
-          return;
-        }
-
-        settled = true;
-        clearTimeout(timer);
-        this.off("closed", onClosed);
-        callback(value);
-      };
-      const onClosed = () => finish(reject, new Error("Network capture failed: browser session was closed."));
-      const timer = setTimeout(
-        () => finish(reject, new Error(`Network capture did not start within ${defaultNetworkCaptureTimeoutMs} milliseconds.`)),
-        defaultNetworkCaptureTimeoutMs
-      );
-
-      this.once("closed", onClosed);
-      devTools.sendCommand("Network.enable", {
-        maxPostDataSize: maxNetworkPostDataLength
-      }).then(
-        () => finish(resolve),
-        error => finish(reject, error)
-      );
-    });
-    this.networkCaptureError = null;
-  }
-
-  handleNetworkEvent(method, params) {
-    if (!method?.startsWith("Network.")) {
-      return;
-    }
-
-    if (method === "Network.requestWillBeSent") {
-      const previousId = this.networkRequestIdsByCdpId.get(params.requestId);
-      if (previousId && params.redirectResponse) {
-        this.updateNetworkResponse(previousId, params.redirectResponse);
-        this.updateNetworkFinished(previousId, params.timestamp);
-      }
-
-      const id = `net-${++this.networkCounter}`;
-      const url = params.request?.url || params.documentURL || "";
-      const record = {
-        id,
-        cdpRequestId: params.requestId,
-        frameId: params.frameId || null,
-        loaderId: params.loaderId || null,
-        documentURL: params.documentURL || null,
-        request: {
-          method: params.request?.method || "GET",
-          url,
-          path: toNetworkPath(url),
-          headers: compactHeaders(params.request?.headers || {}),
-          postData: truncateText(params.request?.postData, maxNetworkPostDataLength),
-          hasPostData: Boolean(params.request?.hasPostData)
-        },
-        response: null,
-        type: params.type || null,
-        initiator: simplifyInitiator(params.initiator),
-        redirectFrom: previousId || null,
-        timestamp: params.timestamp || null,
-        wallTime: params.wallTime || null,
-        finishedTimestamp: null,
-        encodedDataLength: null,
-        failed: null
-      };
-      this.networkRequests.set(id, record);
-      this.networkRequestOrder.push(id);
-      this.networkRequestIdsByCdpId.set(params.requestId, id);
-      this.trimNetworkRequests();
-      return;
-    }
-
-    const id = this.networkRequestIdsByCdpId.get(params.requestId);
-    if (!id) {
-      return;
-    }
-
-    if (method === "Network.responseReceived") {
-      this.updateNetworkResponse(id, params.response, params.type);
-      return;
-    }
-
-    if (method === "Network.responseReceivedExtraInfo") {
-      const record = this.networkRequests.get(id);
-      if (record) {
-        record.responseExtraInfo = {
-          statusCode: params.statusCode ?? null,
-          headers: compactHeaders(params.headers || {})
-        };
-      }
-      return;
-    }
-
-    if (method === "Network.loadingFinished") {
-      this.updateNetworkFinished(id, params.timestamp, params.encodedDataLength);
-      return;
-    }
-
-    if (method === "Network.loadingFailed") {
-      const record = this.networkRequests.get(id);
-      if (record) {
-        record.finishedTimestamp = params.timestamp || record.finishedTimestamp;
-        record.failed = {
-          canceled: Boolean(params.canceled),
-          errorText: params.errorText || "Network request failed",
-          blockedReason: params.blockedReason || null,
-          corsErrorStatus: params.corsErrorStatus || null
-        };
-      }
-    }
-  }
-
-  updateNetworkResponse(id, response, type = null) {
-    const record = this.networkRequests.get(id);
-    if (!record) {
-      return;
-    }
-
-    record.type = type || record.type;
-    record.response = {
-      url: response.url || record.request.url,
-      status: response.status ?? null,
-      statusText: response.statusText || "",
-      headers: compactHeaders(response.headers || {}),
-      mimeType: response.mimeType || null,
-      protocol: response.protocol || null,
-      remoteIPAddress: response.remoteIPAddress || null,
-      remotePort: response.remotePort ?? null,
-      fromDiskCache: Boolean(response.fromDiskCache),
-      fromPrefetchCache: Boolean(response.fromPrefetchCache),
-      fromServiceWorker: Boolean(response.fromServiceWorker),
-      encodedDataLength: response.encodedDataLength ?? null,
-      timing: simplifyTiming(response.timing)
-    };
-  }
-
-  updateNetworkFinished(id, timestamp, encodedDataLength = null) {
-    const record = this.networkRequests.get(id);
-    if (!record) {
-      return;
-    }
-
-    record.finishedTimestamp = timestamp || record.finishedTimestamp;
-    if (Number.isFinite(encodedDataLength)) {
-      record.encodedDataLength = encodedDataLength;
-    }
-  }
-
-  trimNetworkRequests() {
-    while (this.networkRequestOrder.length > maxNetworkRequestItems) {
-      const id = this.networkRequestOrder.shift();
-      const record = this.networkRequests.get(id);
-      this.networkRequests.delete(id);
-      if (record) {
-        this.networkRequestIdsByCdpId.delete(record.cdpRequestId);
-      }
-    }
-  }
-
-  async getNetworkLogs(options = {}) {
-    await this.ensureNetworkCapture().catch(error => {
-      this.networkCaptureError = error.message || String(error);
-    });
-
-    const filterMethod = typeof options?.filterMethod === "string" ? options.filterMethod.trim().toUpperCase() : "";
-    const filterPath = typeof options?.filterPath === "string" ? options.filterPath.trim().toLowerCase() : "";
-    const requests = this.networkRequestOrder
-      .map(id => this.networkRequests.get(id))
-      .filter(Boolean)
-      .filter(record => !filterMethod || record.request.method.toUpperCase() === filterMethod)
-      .filter(record => !filterPath || record.request.path.toLowerCase().includes(filterPath) || record.request.url.toLowerCase().includes(filterPath))
-      .map(record => this.toNetworkLogSummary(record));
-
-    return {
-      ok: !this.networkCaptureError,
-      captureError: this.networkCaptureError,
-      count: requests.length,
-      totalBuffered: this.networkRequestOrder.length,
-      truncatedToLast: maxNetworkRequestItems,
-      filters: {
-        method: filterMethod || null,
-        path: filterPath || null
-      },
-      requests
-    };
-  }
-
-  async inspectNetworkRequest(id) {
-    await this.ensureNetworkCapture().catch(error => {
-      this.networkCaptureError = error.message || String(error);
-    });
-
-    const record = this.networkRequests.get(String(id));
-    if (!record) {
-      return {
-        ok: false,
-        id,
-        message: `Network request not found in the last ${maxNetworkRequestItems} captured requests.`
-      };
-    }
-
-    const body = await this.getNetworkResponseBody(record);
-    return {
-      ok: true,
-      ...this.toNetworkLogSummary(record),
-      request: record.request,
-      response: record.response,
-      responseExtraInfo: record.responseExtraInfo || null,
-      initiator: record.initiator,
-      redirectFrom: record.redirectFrom,
-      documentURL: record.documentURL,
-      frameId: record.frameId,
-      loaderId: record.loaderId,
-      timestamps: {
-        monotonicStart: record.timestamp,
-        monotonicEnd: record.finishedTimestamp,
-        wallTime: record.wallTime
-      },
-      body
-    };
-  }
-
-  async getNetworkResponseBody(record) {
-    if (!record.response || record.failed) {
-      return null;
-    }
-
-    try {
-      const result = await this.view.webContents.debugger.sendCommand("Network.getResponseBody", {
-        requestId: record.cdpRequestId
-      });
-      const body = typeof result.body === "string" ? result.body : "";
-      return {
-        base64Encoded: Boolean(result.base64Encoded),
-        length: body.length,
-        truncated: body.length > maxNetworkBodyLength,
-        text: result.base64Encoded ? null : body.slice(0, maxNetworkBodyLength),
-        base64Preview: result.base64Encoded ? body.slice(0, maxNetworkBodyLength) : null
-      };
-    } catch (error) {
-      return {
-        unavailable: true,
-        message: error.message || String(error)
-      };
-    }
-  }
-
-  toNetworkLogSummary(record) {
-    const durationMs = Number.isFinite(record.timestamp) && Number.isFinite(record.finishedTimestamp)
-      ? Math.max(0, Math.round((record.finishedTimestamp - record.timestamp) * 1000))
-      : null;
-    const status = record.response?.status ?? record.responseExtraInfo?.statusCode ?? null;
-    return {
-      id: record.id,
-      method: record.request.method,
-      path: record.request.path,
-      status,
-      ok: status == null ? null : status >= 200 && status < 400,
-      type: record.type,
-      mimeType: record.response?.mimeType ?? null,
-      durationMs,
-      sizeBytes: record.encodedDataLength ?? record.response?.encodedDataLength ?? null,
-      fromCache: Boolean(record.response?.fromDiskCache || record.response?.fromPrefetchCache || record.response?.fromServiceWorker),
-      failed: record.failed,
-      url: stripQuery(record.request.url)
-    };
   }
 
   getPendingDialogSnapshot() {
@@ -1612,9 +1127,7 @@ window.__browserMcp.snapshot();
 
       data = image.toPNG();
     } catch (error) {
-      await this.ensureDebugger();
-      await this.view.webContents.debugger.sendCommand("Page.enable");
-      const screenshot = await this.view.webContents.debugger.sendCommand("Page.captureScreenshot", {
+      const screenshot = await this.send("Page.captureScreenshot", {
         captureBeyondViewport: false,
         format: "png",
         fromSurface: true
@@ -1691,10 +1204,8 @@ window.__browserMcp.snapshot();
   }
 
   async captureFullPageImage() {
-    await this.ensureDebugger();
-    await this.view.webContents.debugger.sendCommand("Page.enable");
-    const { contentSize } = await this.view.webContents.debugger.sendCommand("Page.getLayoutMetrics");
-    const screenshot = await this.view.webContents.debugger.sendCommand("Page.captureScreenshot", {
+    const { contentSize } = await this.send("Page.getLayoutMetrics");
+    const screenshot = await this.send("Page.captureScreenshot", {
       captureBeyondViewport: true,
       format: "png",
       fromSurface: true,
@@ -1753,17 +1264,39 @@ window.__browserMcp.snapshot();
     const cookies = Array.isArray(payload.cookies) ? payload.cookies : [];
     await Promise.all(cookies.map(cookie => this.view.webContents.session.cookies.set(toElectronCookieDetails(cookie, payload.url))));
     await this.navigate(payload.url);
-    await this.executeRuntimeScript(`
-      localStorage.clear();
-      sessionStorage.clear();
-      for (const [key, value] of Object.entries(${JSON.stringify(payload.localStorage || {})})) {
-        localStorage.setItem(key, value);
+
+    // A page that opens a dialog while it loads cannot run the storage script until the dialog is answered. The page
+    // is reloaded below, so the dialog opens again and the next tool call reports it. A page that opens the dialog
+    // again every time it is dismissed keeps its dialog, and the import goes on once that dialog is answered.
+    let dismissed = 0;
+    const dismiss = () => {
+      if (dismissed++ < maxImportDialogs) {
+        this.pendingDialog?.dismiss();
+      } else {
+        this.emit("import-blocked");
       }
-      for (const [key, value] of Object.entries(${JSON.stringify(payload.sessionStorage || {})})) {
-        sessionStorage.setItem(key, value);
+    };
+    this.on("dialog", dismiss);
+    try {
+      if (this.pendingDialog) {
+        dismiss();
       }
-      true;
-    `);
+
+      await this.executeRuntimeScript(`
+        localStorage.clear();
+        sessionStorage.clear();
+        for (const [key, value] of Object.entries(${JSON.stringify(payload.localStorage || {})})) {
+          localStorage.setItem(key, value);
+        }
+        for (const [key, value] of Object.entries(${JSON.stringify(payload.sessionStorage || {})})) {
+          sessionStorage.setItem(key, value);
+        }
+        true;
+      `);
+    } finally {
+      this.off("dialog", dismiss);
+    }
+
     this.reload();
 
     return { ok: true, cookies: cookies.length, url: payload.url };
@@ -1801,9 +1334,6 @@ window.__browserMcp.snapshot();
 
   async navigate(url) {
     const normalizedUrl = normalizeNavigationUrl(url);
-    await this.ensureNetworkCapture().catch(error => {
-      this.networkCaptureError = error.message || String(error);
-    });
     await this.loadUrlWithTimeout(normalizedUrl);
     const contents = this.view?.webContents;
     if (!contents || contents.isDestroyed()) {
@@ -1811,35 +1341,54 @@ window.__browserMcp.snapshot();
     }
     this.ready = true;
     this.updateWindowState();
-    await this.injectRuntime();
     return { ok: true, url: contents.getURL() || normalizedUrl };
   }
 
-  goBack() {
-    if (this.view.webContents.canGoBack()) {
-      this.view.webContents.goBack();
+  goToOffset(offset) {
+    this.pendingDialog?.dismiss();
+
+    const history = this.view.webContents.navigationHistory;
+    if (history.canGoToOffset(offset)) {
+      history.goToOffset(offset);
     }
   }
 
-  goForward() {
-    if (this.view.webContents.canGoForward()) {
-      this.view.webContents.goForward();
+  async settleNavigation(trigger) {
+    const contents = this.view.webContents;
+    let kind = "none";
+    const onStart = event => {
+      if (event.isMainFrame) {
+        kind = event.isSameDocument ? "same-document" : "document";
+      }
+    };
+
+    contents.on("did-start-navigation", onStart);
+    try {
+      await trigger();
+      await new Promise(resolve => setTimeout(resolve, navigationGraceMs));
+      if (kind === "document") {
+        await this.trackLoading(this.waitUntilReady(defaultNavigationTimeoutMs));
+      }
+    } finally {
+      contents.off("did-start-navigation", onStart);
     }
+
+    return kind;
   }
 
   reload() {
+    this.pendingDialog?.dismiss();
     this.view.webContents.reload();
   }
 
   async setEmulation(mode) {
     const contents = this.view.webContents;
     const normalized = ["none", "tablet", "mobile"].includes(mode) ? mode : "none";
-    await this.ensureDebugger();
 
     if (normalized === "none") {
       contents.setUserAgent(this.defaultUserAgent);
-      await contents.debugger.sendCommand("Emulation.clearDeviceMetricsOverride");
-      await contents.debugger.sendCommand("Emulation.setTouchEmulationEnabled", { enabled: false });
+      await this.send("Emulation.clearDeviceMetricsOverride");
+      await this.send("Emulation.setTouchEmulationEnabled", { enabled: false });
       this.emulationMode = normalized;
       this.resizeView();
       this.updateWindowState();
@@ -1885,24 +1434,26 @@ window.__browserMcp.snapshot();
       return;
     }
 
-    await this.ensureDebugger();
-    await this.view.webContents.debugger.sendCommand("Emulation.setDeviceMetricsOverride", {
+    await this.send("Emulation.setDeviceMetricsOverride", {
       width: this.emulationSize.width,
       height: this.emulationSize.height,
       deviceScaleFactor: this.emulationMode === "mobile" ? 3 : 2,
       mobile: true,
       scale: this.emulationScale
     });
-    await this.view.webContents.debugger.sendCommand("Emulation.setTouchEmulationEnabled", { enabled: true, configuration: "mobile" });
+    await this.send("Emulation.setTouchEmulationEnabled", { enabled: true, configuration: "mobile" });
   }
 
-  async setColorScheme(scheme) {
+  async setColorScheme(scheme, reducedMotion = this.reducedMotion) {
     const normalized = ["dark", "light"].includes(scheme) ? scheme : "default";
-    await this.ensureDebugger();
-    await this.view.webContents.debugger.sendCommand("Emulation.setEmulatedMedia", {
-      features: normalized === "default" ? [] : [{ name: "prefers-color-scheme", value: normalized }]
+    await this.send("Emulation.setEmulatedMedia", {
+      features: [
+        ...(normalized === "default" ? [] : [{ name: "prefers-color-scheme", value: normalized }]),
+        ...(reducedMotion ? [{ name: "prefers-reduced-motion", value: "reduce" }] : [])
+      ]
     });
     this.colorScheme = normalized;
+    this.reducedMotion = Boolean(reducedMotion);
     return this.getViewportState();
   }
 
@@ -1958,13 +1509,6 @@ window.__browserMcp.snapshot();
     }
   }
 
-  async ensureDebugger() {
-    const { debugger: devTools } = this.view.webContents;
-    if (!devTools.isAttached()) {
-      devTools.attach("1.3");
-    }
-  }
-
   updateWindowState() {
     if (!this.window || !this.view || this.window.isDestroyed()) {
       return;
@@ -1972,8 +1516,8 @@ window.__browserMcp.snapshot();
 
     const contents = this.view.webContents;
     const state = {
-      canGoBack: contents.canGoBack(),
-      canGoForward: contents.canGoForward(),
+      canGoBack: contents.navigationHistory.canGoBack(),
+      canGoForward: contents.navigationHistory.canGoForward(),
       id: this.id,
       isLoading: contents.isLoading(),
       pendingDialog: this.getPendingDialogSnapshot(),
@@ -2001,8 +1545,8 @@ window.__browserMcp.snapshot();
       process_id: process.pid,
       session_id: this.id,
       state: this.getState(),
-      title: this.title,
-      url: stripQuery(url)
+      title: this.network.redact(this.title),
+      url: stripQuery(this.network.redact(url))
     };
   }
 
@@ -2041,15 +1585,6 @@ window.__browserMcp.snapshot();
     }
     this.closed = true;
     this.emit("closed");
-
-    if (this.onDebuggerMessage && this.view && !this.view.webContents.isDestroyed()) {
-      this.view.webContents.debugger.off("message", this.onDebuggerMessage);
-      this.onDebuggerMessage = null;
-    }
-    if (this.onDebuggerDetach && this.view && !this.view.webContents.isDestroyed()) {
-      this.view.webContents.debugger.off("detach", this.onDebuggerDetach);
-      this.onDebuggerDetach = null;
-    }
 
     const window = this.window;
     this.manager.unregister(this);
@@ -2121,349 +1656,23 @@ class PendingDialog {
   }
 }
 
-function createToolbarHtml(sessionId, startUrl) {
-  return `<!doctype html>
-<html>
-<head>
-  <meta charset="utf-8">
-  <style>
-    * { box-sizing: border-box; }
-    :root {
-      color-scheme: light dark;
-      --bar-bg: #f7f7f8;
-      --bar-border: #dfdfe3;
-      --control-bg: rgba(20, 20, 24, 0.06);
-      --control-hover: rgba(20, 20, 24, 0.1);
-      --control-active: rgba(20, 20, 24, 0.14);
-      --dialog-bg: #fff4ce;
-      --dialog-border: #e6b450;
-      --dialog-text: #6f4b00;
-      --muted: #76767d;
-      --spinner: #52525b;
-      --text: #18181b;
-    }
-    @media (prefers-color-scheme: dark) {
-      :root {
-        --bar-bg: #171717;
-        --bar-border: #2c2c2c;
-        --control-bg: rgba(255, 255, 255, 0.08);
-        --control-hover: rgba(255, 255, 255, 0.13);
-        --control-active: rgba(255, 255, 255, 0.18);
-        --dialog-bg: #332a17;
-        --dialog-border: #7c5c1f;
-        --dialog-text: #f8dfa2;
-        --muted: #a1a1aa;
-        --spinner: #d4d4d8;
-        --text: #f4f4f5;
-      }
-    }
-    body {
-      background: var(--bar-bg);
-      color: var(--text);
-      font: 13px system-ui, sans-serif;
-      margin: 0;
-      overflow: hidden;
-    }
-    .emulation-stage {
-      background: #101114;
-      display: none;
-      inset: ${toolbarHeight}px 0 0 0;
-      position: fixed;
-    }
-    body.emulating .emulation-stage {
-      display: block;
-    }
-    .emulation-frame {
-      border: 1px solid rgba(255, 255, 255, 0.26);
-      border-radius: 12px;
-      box-shadow: 0 22px 60px rgba(0, 0, 0, 0.38);
-      display: none;
-      position: absolute;
-    }
-    body.emulating .emulation-frame {
-      display: block;
-    }
-    .resize-handle {
-      background: rgba(255, 255, 255, 0.16);
-      border: 1px solid rgba(255, 255, 255, 0.35);
-      border-radius: 100%;
-      bottom: -8px;
-      cursor: nwse-resize;
-      height: 18px;
-      position: absolute;
-      right: -8px;
-      width: 18px;
-    }
-    .resize-handle:hover {
-      background: rgba(255, 255, 255, 0.28);
-    }
-    .bar {
-      align-items: center;
-      background: var(--bar-bg);
-      border-bottom: 1px solid var(--bar-border);
-      display: flex;
-      gap: 4px;
-      height: ${toolbarHeight}px;
-      padding: 6px 10px;
-      position: relative;
-      z-index: 2;
-      width: 100vw;
-    }
-    button {
-      align-items: center;
-      background: transparent;
-      border: 0;
-      border-radius: 100%;
-      color: var(--text);
-      cursor: default;
-      display: inline-flex;
-      flex: 0 0 auto;
-      font: inherit;
-      height: 32px;
-      justify-content: center;
-      padding: 0;
-      width: 32px;
-    }
-    button:hover {
-      background: var(--control-hover);
-    }
-    button:active {
-      background: var(--control-active);
-    }
-    button:disabled {
-      cursor: not-allowed;
-      color: var(--muted);
-      opacity: 0.45;
-    }
-    button:disabled:hover {
-      background: transparent;
-    }
-    .icon {
-      filter: var(--icon-filter, none);
-      height: 18px;
-      width: 18px;
-    }
-    @media (prefers-color-scheme: dark) {
-      .icon {
-        --icon-filter: invert(1);
-      }
-    }
-    .address-wrap {
-      align-items: center;
-      background: var(--control-bg);
-      border-radius: 99px;
-      display: flex;
-      flex: 1;
-      height: 34px;
-      margin: 0 5px;
-      min-width: 80px;
-      padding: 0 12px;
-      position: relative;
-    }
-    .address-wrap:focus-within {
-      background: var(--control-hover);
-    }
-    input {
-      background: transparent;
-      border: 0;
-      color: var(--text);
-      flex: 1;
-      font: inherit;
-      height: 100%;
-      min-width: 0;
-      outline: none;
-      padding: 0 8px 0 0;
-    }
-    .spinner {
-      border: 2px solid transparent;
-      border-radius: 100%;
-      border-top-color: var(--spinner);
-      display: none;
-      height: 16px;
-      width: 16px;
-    }
-    .bar.loading .spinner {
-      animation: spin 760ms linear infinite;
-      display: block;
-    }
-    @keyframes spin {
-      to { transform: rotate(360deg); }
-    }
-    .dialog {
-      background: var(--dialog-bg);
-      border: 1px solid var(--dialog-border);
-      border-radius: 99px;
-      color: var(--dialog-text);
-      display: none;
-      max-width: 320px;
-      overflow: hidden;
-      padding: 5px 10px;
-      text-overflow: ellipsis;
-      white-space: nowrap;
-    }
-    .dialog.visible { display: block; }
-    .toast {
-      background: rgba(24, 24, 27, 0.92);
-      border-radius: 99px;
-      color: #ffffff;
-      opacity: 0;
-      padding: 7px 12px;
-      pointer-events: none;
-      position: fixed;
-      right: 12px;
-      top: 56px;
-      transform: translateY(-6px);
-      transition: opacity 140ms ease, transform 140ms ease;
-      z-index: 4;
-    }
-    .toast.visible {
-      opacity: 1;
-      transform: translateY(0);
-    }
-  </style>
-</head>
-<body>
-  <div id="emulationStage" class="emulation-stage">
-    <div id="emulationFrame" class="emulation-frame">
-      <div id="resizeHandle" class="resize-handle" title="Resize emulated viewport" aria-label="Resize emulated viewport"></div>
-    </div>
-  </div>
-  <div id="bar" class="bar">
-    <button id="back" title="Back" aria-label="Back">
-      <img class="icon" src="${getAssetIconDataUrl("arrow-left-line.svg")}" alt="">
-    </button>
-    <button id="forward" title="Forward" aria-label="Forward">
-      <img class="icon" src="${getAssetIconDataUrl("arrow-right-line.svg")}" alt="">
-    </button>
-    <button id="reload" title="Reload" aria-label="Reload">
-      <img class="icon" src="${getAssetIconDataUrl("reset-right-line.svg")}" alt="">
-    </button>
-    <div class="address-wrap">
-      <input id="address" value="${escapeHtml(startUrl)}" spellcheck="false">
-      <div class="spinner" aria-hidden="true"></div>
-    </div>
-    <div id="dialog" class="dialog"></div>
-    <button id="annotateButton" title="Anotate" aria-label="Anotate">
-      <img class="icon" src="${getAssetIconDataUrl("edit-circle-line.svg")}" alt="">
-    </button>
-    <button id="screenshotButton" title="Screenshot" aria-label="Screenshot">
-      <img class="icon" src="${getAssetIconDataUrl("camera-4-line.svg")}" alt="">
-    </button>
-    <button id="contextButton" title="Page menu" aria-label="Page menu">
-      <img class="icon" src="${getAssetIconDataUrl("more-2-line.svg")}" alt="">
-    </button>
-  </div>
-  <div id="toast" class="toast" role="status"></div>
-  <script>
-    const { ipcRenderer } = require("electron");
-    const sessionId = ${sessionId};
-    const address = document.getElementById("address");
-    const bar = document.getElementById("bar");
-    const back = document.getElementById("back");
-    const emulationFrame = document.getElementById("emulationFrame");
-    const forward = document.getElementById("forward");
-    const dialog = document.getElementById("dialog");
-    const resizeHandle = document.getElementById("resizeHandle");
-    const toast = document.getElementById("toast");
-    let currentEmulation = null;
-    let resizeStart = null;
-    let toastTimer = null;
+function toConsoleLevel(value) {
+  return { assert: "error", debug: "debug", error: "error", info: "info", verbose: "debug", warning: "warn" }[value] || "log";
+}
 
-    document.getElementById("contextButton").addEventListener("click", event => {
-      const rect = event.currentTarget.getBoundingClientRect();
-      ipcRenderer.send("browser-mcp:show-context-menu", sessionId, Math.round(rect.left), Math.round(rect.bottom));
-    });
-    document.getElementById("screenshotButton").addEventListener("click", event => {
-      const rect = event.currentTarget.getBoundingClientRect();
-      ipcRenderer.send("browser-mcp:show-screenshot-menu", sessionId, Math.round(rect.left), Math.round(rect.bottom));
-    });
-    document.getElementById("reload").addEventListener("click", () => ipcRenderer.send("browser-mcp:reload", sessionId));
-    back.addEventListener("click", () => ipcRenderer.send("browser-mcp:back", sessionId));
-    forward.addEventListener("click", () => ipcRenderer.send("browser-mcp:forward", sessionId));
-    address.addEventListener("keydown", event => {
-      if (event.key === "Enter") {
-        ipcRenderer.send("browser-mcp:navigate", sessionId, normalizeUrl(address.value));
-      }
-    });
-    ipcRenderer.on("browser-mcp:state", (_event, state) => {
-      if (state.id !== sessionId) {
-        return;
-      }
+function formatRemoteValue(value) {
+  if (value.type === "string") {
+    return value.value;
+  }
 
-      address.value = state.url || "";
-      back.disabled = !state.canGoBack;
-      forward.disabled = !state.canGoForward;
-      bar.classList.toggle("loading", Boolean(state.isLoading));
-      currentEmulation = state.emulation || null;
-      document.body.classList.toggle("emulating", Boolean(currentEmulation?.frame));
-      if (currentEmulation?.frame) {
-        emulationFrame.style.left = currentEmulation.frame.x + "px";
-        emulationFrame.style.top = (currentEmulation.frame.y - ${toolbarHeight}) + "px";
-        emulationFrame.style.width = currentEmulation.frame.width + "px";
-        emulationFrame.style.height = currentEmulation.frame.height + "px";
-      }
-      if (state.pendingDialog) {
-        dialog.textContent = state.pendingDialog.type + ": " + state.pendingDialog.message;
-        dialog.classList.add("visible");
-      } else {
-        dialog.classList.remove("visible");
-      }
-    });
-    ipcRenderer.on("browser-mcp:toast", (_event, message) => showToast(message));
-    document.getElementById("annotateButton").addEventListener("click", () => {
-      ipcRenderer.send("browser-mcp:start-annotation-mode", sessionId);
-    });
-    resizeHandle.addEventListener("mousedown", event => {
-      if (!currentEmulation) {
-        return;
-      }
+  if (value.subtype === "error" || !value.preview) {
+    return value.description ?? String(value.unserializableValue ?? value.value);
+  }
 
-      event.preventDefault();
-      resizeStart = {
-        height: currentEmulation.size.height,
-        scale: currentEmulation.scale || 1,
-        screenX: event.screenX,
-        screenY: event.screenY,
-        width: currentEmulation.size.width
-      };
-      document.addEventListener("mousemove", resizeEmulation);
-      document.addEventListener("mouseup", stopResizeEmulation, { once: true });
-    });
-    function resizeEmulation(event) {
-      if (!resizeStart) {
-        return;
-      }
+  const isArray = value.subtype === "array";
+  const body = value.preview.properties.map(property => isArray ? property.value : `${property.name}: ${property.value}`).join(", ");
 
-      ipcRenderer.send(
-        "browser-mcp:resize-emulation",
-        sessionId,
-        resizeStart.width + ((event.screenX - resizeStart.screenX) / resizeStart.scale),
-        resizeStart.height + ((event.screenY - resizeStart.screenY) / resizeStart.scale)
-      );
-    }
-    function stopResizeEmulation() {
-      resizeStart = null;
-      document.removeEventListener("mousemove", resizeEmulation);
-    }
-    function showToast(message) {
-      clearTimeout(toastTimer);
-      toast.textContent = message;
-      toast.classList.add("visible");
-      toastTimer = setTimeout(() => {
-        toast.classList.remove("visible");
-      }, 1800);
-    }
-    function normalizeUrl(value) {
-      const text = value.trim();
-      if (!text || text === "about:blank" || /^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(text)) {
-        return text || "about:blank";
-      }
-
-      return "https://" + text;
-    }
-  </script>
-</body>
-</html>`;
+  return isArray ? `[${body}]` : `{${body}}`;
 }
 
 function normalizeNavigationUrl(url) {
@@ -2472,97 +1681,15 @@ function normalizeNavigationUrl(url) {
     return "about:blank";
   }
 
+  if (/^javascript:/i.test(text)) {
+    throw new Error("browser.navigate does not run javascript: URLs. Put the code in the script itself.");
+  }
+
   if (text === "about:blank" || /^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(text)) {
     return text;
   }
 
   return `https://${text}`;
-}
-
-function stripQuery(value) {
-  const text = String(value || "");
-  if (!text || text === "about:blank") {
-    return text || "about:blank";
-  }
-
-  try {
-    const url = new URL(text);
-    url.search = "";
-    url.hash = "";
-    return url.toString();
-  } catch {
-    return text.split("?")[0].split("#")[0];
-  }
-}
-
-function toNetworkPath(value) {
-  const text = String(value || "");
-  try {
-    const url = new URL(text);
-    return `${url.pathname || "/"}${url.search || ""}`;
-  } catch {
-    return text || "";
-  }
-}
-
-function truncateText(value, maxLength) {
-  if (value === undefined || value === null) {
-    return null;
-  }
-
-  const text = String(value);
-  if (text.length <= maxLength) {
-    return text;
-  }
-
-  return `${text.slice(0, maxLength)}... [truncated ${text.length - maxLength} chars]`;
-}
-
-function compactHeaders(headers) {
-  return Object.fromEntries(Object.entries(headers || {}).map(([key, value]) => [
-    key,
-    truncateText(Array.isArray(value) ? value.join("; ") : value, maxNetworkHeaderValueLength)
-  ]));
-}
-
-function simplifyInitiator(initiator) {
-  if (!initiator) {
-    return null;
-  }
-
-  return {
-    type: initiator.type || null,
-    url: initiator.url || null,
-    lineNumber: initiator.lineNumber ?? null,
-    columnNumber: initiator.columnNumber ?? null,
-    stack: initiator.stack?.callFrames?.slice(0, 5).map(frame => ({
-      functionName: frame.functionName || "",
-      url: frame.url || "",
-      lineNumber: frame.lineNumber ?? null,
-      columnNumber: frame.columnNumber ?? null
-    })) || null
-  };
-}
-
-function simplifyTiming(timing) {
-  if (!timing) {
-    return null;
-  }
-
-  return {
-    requestTime: timing.requestTime ?? null,
-    proxyStart: timing.proxyStart ?? null,
-    proxyEnd: timing.proxyEnd ?? null,
-    dnsStart: timing.dnsStart ?? null,
-    dnsEnd: timing.dnsEnd ?? null,
-    connectStart: timing.connectStart ?? null,
-    connectEnd: timing.connectEnd ?? null,
-    sslStart: timing.sslStart ?? null,
-    sslEnd: timing.sslEnd ?? null,
-    sendStart: timing.sendStart ?? null,
-    sendEnd: timing.sendEnd ?? null,
-    receiveHeadersEnd: timing.receiveHeadersEnd ?? null
-  };
 }
 
 function calculateEmulationFrame(bounds, size) {
@@ -2659,191 +1786,6 @@ function cookieToUrl(cookie, fallbackUrl) {
   return `${protocol}//${host}${cookie.path || "/"}`;
 }
 
-function escapeHtml(value) {
-  return String(value)
-    .replaceAll("&", "&amp;")
-    .replaceAll('"', "&quot;")
-    .replaceAll("<", "&lt;")
-    .replaceAll(">", "&gt;");
-}
-
-function getAssetIconDataUrl(fileName) {
-  const svg = fsSync.readFileSync(path.join(__dirname, "..", "assets", fileName), "utf8");
-  return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
-}
-
-function createSessionManagerHtml(sessionId, mode) {
-  return `<!doctype html>
-<html>
-<head>
-  <meta charset="utf-8">
-  <style>
-    * { box-sizing: border-box; }
-    :root {
-      color-scheme: light dark;
-      --bar-bg: #f7f7f8;
-      --bar-border: #dfdfe3;
-      --control-bg: rgba(20, 20, 24, 0.06);
-      --control-hover: rgba(20, 20, 24, 0.1);
-      --control-active: rgba(20, 20, 24, 0.14);
-      --muted: #76767d;
-      --text: #18181b;
-    }
-    @media (prefers-color-scheme: dark) {
-      :root {
-        --bar-bg: #171717;
-        --bar-border: #2c2c2c;
-        --control-bg: rgba(255, 255, 255, 0.08);
-        --control-hover: rgba(255, 255, 255, 0.13);
-        --control-active: rgba(255, 255, 255, 0.18);
-        --muted: #a1a1aa;
-        --text: #f4f4f5;
-      }
-    }
-    body {
-      background: var(--bar-bg);
-      color: var(--text);
-      font: 13px system-ui, sans-serif;
-      margin: 0;
-    }
-    main {
-      display: grid;
-      gap: 12px;
-      grid-template-rows: auto 1fr auto;
-      height: 100vh;
-      padding: 18px;
-    }
-    .header {
-      align-items: start;
-      display: flex;
-      gap: 16px;
-      justify-content: space-between;
-    }
-    h1 {
-      font-size: 16px;
-      line-height: 1.3;
-      margin: 0;
-    }
-    .subtitle {
-      color: var(--muted);
-      margin-top: 3px;
-    }
-    .actions {
-      display: flex;
-      gap: 8px;
-    }
-    button {
-      background: var(--control-bg);
-      border: 0;
-      border-radius: 99px;
-      color: var(--text);
-      cursor: default;
-      font: inherit;
-      height: 34px;
-      min-width: 86px;
-      padding: 0 12px;
-    }
-    button:hover { background: var(--control-hover); }
-    button:active { background: var(--control-active); }
-    button:disabled {
-      color: var(--muted);
-      opacity: 0.45;
-    }
-    .editor {
-      background: var(--control-bg);
-      border: 1px solid var(--bar-border);
-      border-radius: 12px;
-      display: grid;
-      grid-template-rows: auto 1fr;
-      min-height: 0;
-      overflow: hidden;
-    }
-    .editor-title {
-      align-items: center;
-      border-bottom: 1px solid var(--bar-border);
-      color: var(--muted);
-      display: flex;
-      font-size: 12px;
-      height: 36px;
-      padding: 0 12px;
-    }
-    textarea {
-      background: transparent;
-      border: 0;
-      color: var(--text);
-      font: 12px ui-monospace, SFMono-Regular, Consolas, monospace;
-      min-height: 0;
-      outline: none;
-      padding: 14px;
-      resize: none;
-      width: 100%;
-    }
-    #status {
-      align-items: center;
-      color: var(--muted);
-      display: flex;
-      min-height: 22px;
-    }
-  </style>
-</head>
-<body>
-  <main>
-    <div class="header">
-      <div>
-        <h1>Manage session</h1>
-        <div class="subtitle">Export or paste a session JSON for this browser tab.</div>
-      </div>
-      <div class="actions">
-        <button id="exportSession" type="button">Export</button>
-        <button id="importSession" type="button">Import</button>
-      </div>
-    </div>
-    <section class="editor">
-      <div class="editor-title">Session JSON</div>
-      <textarea id="sessionJson" spellcheck="false" placeholder="Paste session JSON here"></textarea>
-    </section>
-    <div id="status" role="status"></div>
-  </main>
-  <script>
-    const { clipboard, ipcRenderer } = require("electron");
-    const sessionId = ${sessionId};
-    const initialMode = ${JSON.stringify(mode)};
-    const textarea = document.getElementById("sessionJson");
-    const status = document.getElementById("status");
-
-    document.getElementById("exportSession").addEventListener("click", exportSession);
-    document.getElementById("importSession").addEventListener("click", importSession);
-
-    if (initialMode === "export") {
-      exportSession();
-    } else {
-      textarea.readOnly = false;
-      textarea.focus();
-    }
-
-    async function exportSession() {
-      const payload = await ipcRenderer.invoke("browser-mcp:export-session", sessionId);
-      textarea.readOnly = true;
-      textarea.value = JSON.stringify(payload, null, 2);
-      textarea.select();
-      clipboard.writeText(textarea.value);
-      status.textContent = "Session exported and copied to clipboard.";
-    }
-
-    async function importSession() {
-      textarea.readOnly = false;
-      const result = await ipcRenderer.invoke("browser-mcp:import-session", sessionId, textarea.value);
-      status.textContent = "Session imported: " + result.cookies + " cookies.";
-    }
-
-    window.addEventListener("unhandledrejection", event => {
-      status.textContent = event.reason?.message || String(event.reason);
-    });
-  </script>
-</body>
-</html>`;
-}
-
 function tryGetSetDialogArgument(code) {
   const marker = "browser.setDialog(";
   const markerIndex = code.indexOf(marker);
@@ -2931,10 +1873,10 @@ function normalizeTimeoutMs(value) {
   return Math.min(Math.max(Math.round(number), 100), 5 * 60 * 1000);
 }
 
-function formatToolContent(value) {
+function formatToolContent(value, network) {
   const images = [];
   const cleaned = collectScreenshots(value, images);
-  const text = valueToText(cleaned, images);
+  const text = valueToText(cleaned, images, network);
   return { text, images };
 }
 
@@ -2957,16 +1899,16 @@ function collectScreenshots(value, images) {
   );
 }
 
-function valueToText(value, images) {
+function valueToText(value, images, network) {
   if (typeof value === "string") {
-    return value;
+    return network.redact(value);
   }
 
   if (value === undefined) {
     return images.length ? "Screenshot captured." : "";
   }
 
-  return JSON.stringify(value, null, 2);
+  return network.stringify(value);
 }
 
 module.exports = { BrowserSessionManager };
