@@ -2,6 +2,10 @@
   "name": "@cypherpotato/browser-mcp",
   "version": "0.3.0",
   "description": "Electron browser MCP server over stdio.",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/CypherPotato/browser-use-mcp.git"
+  },
   "main": "src/main.js",
   "bin": {
     "browser-mcp-electron": "./src/main.js"
